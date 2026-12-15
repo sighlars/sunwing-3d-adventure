@@ -29,6 +29,7 @@
   "devDependencies": {
     "@types/node": "^22.14.0",
     "@types/three": "^0.187.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vite-plugin-pwa": "^2.0.0"
   }
 }

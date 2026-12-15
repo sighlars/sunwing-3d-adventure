@@ -224,8 +224,22 @@ export class SunwingRenderer {
       ev.preventDefault();
     });
 
-    // Hydrate real GLB hero & archipelago assets asynchronously without blocking Frame 0
-    void this.pelican.loadHeroGlb();
+    // Reveal the WebGL canvas smoothly after first paint over the matching CSS sunset backdrop
+    window.requestAnimationFrame(() => {
+      canvas.classList.add("is-ready");
+    });
+
+    // Stream the hero Pelican GLB gently after initial paint, then background-stream world GLBs on idle
+    window.setTimeout(() => {
+      void this.pelican.loadHeroGlb().finally(() => {
+        window.setTimeout(() => {
+          void this.world.loadWorldGlbs();
+        }, 1200);
+      });
+    }, 220);
+  }
+
+  public ensureWorldGlbsLoaded(): void {
     void this.world.loadWorldGlbs();
   }
 

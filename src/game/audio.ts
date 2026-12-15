@@ -1,4 +1,3 @@
-import { decodeLyriaScoreArrayBuffer } from "../../audio/lyria_score_b64.js";
 import type { GameState, SimEvent } from "./types";
 
 const RING_LADDER_HZ = [523.25, 587.33, 659.25, 783.99, 987.77, 1174.66];
@@ -113,6 +112,7 @@ export class SunwingAudio {
     if (this.musicStarted || !this.ctx || !this.musicFilter) return;
     this.musicStarted = true;
     try {
+      const { decodeLyriaScoreArrayBuffer } = await import("../../audio/lyria_score_b64.js");
       const ab = await decodeLyriaScoreArrayBuffer();
       if (!ab || !this.ctx) return;
       const decoded = await this.ctx.decodeAudioData(ab.slice(0));

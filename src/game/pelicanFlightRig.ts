@@ -1,6 +1,4 @@
 import * as THREE from "../../vendor/three.module.js";
-import { GLTFLoader } from "../../vendor/GLTFLoader.js";
-import { clone as cloneSkeleton } from "../../vendor/SkeletonUtils.js";
 import type { FlightState } from "./types";
 
 interface WingSideRig {
@@ -328,6 +326,10 @@ export class PelicanFlightRig {
    */
   public async loadHeroGlb(): Promise<void> {
     try {
+      const [{ GLTFLoader }, { clone: cloneSkeleton }] = await Promise.all([
+        import("../../vendor/GLTFLoader.js"),
+        import("../../vendor/SkeletonUtils.js"),
+      ]);
       const loader = new GLTFLoader();
       const gltf = (await loader.loadAsync("/assets/glb/pelican_hero_v3.glb")) as {
         scene: THREE.Group;

@@ -8,10 +8,11 @@ import {
   stepSimulation,
   toggleCameraMode,
 } from "./game/sim";
-import { SunwingRenderer } from "./game/renderer";
+import type { SunwingRenderer } from "./game/renderer";
 import { SunwingAudio } from "./game/audio";
 import { SunwingHud } from "./ui/hud";
 import { LeaderboardUiController } from "./ui/leaderboard";
+import { PwaController } from "./ui/pwa";
 import type { GameMode } from "./game/types";
 
 const BEST_SCORE_STORAGE_KEY = "sunwing_best_score_v1";
@@ -84,7 +85,11 @@ function bootstrap(): void {
   const world = createInitialSimState(loadBestScore());
   const input = createEmptyInput();
   const audio = new SunwingAudio();
-  const renderer = new SunwingRenderer(stageEl);
+  let renderer: SunwingRenderer | null = null;
+  let rendererReadyResolve!: (r: SunwingRenderer) => void;
+  const rendererReady = new Promise<SunwingRenderer>((resolve) => {
+    rendererReadyResolve = resolve;
+  });
 
   const stickZone = document.getElementById("touch-stick-zone");
   const stickKnob = document.getElementById("touch-stick-knob");
@@ -129,7 +134,7 @@ function bootstrap(): void {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    if (renderer.renderer.domElement instanceof HTMLElement) {
+    if (renderer && renderer.renderer.domElement instanceof HTMLElement) {
       renderer.renderer.domElement.focus();
     }
   };
@@ -142,9 +147,20 @@ function bootstrap(): void {
     clearHeldInputs();
     lastSubmittedRunKey = "";
     resetRun(world, mode);
-    renderer.snapCameraToGameplay(world);
-    focusCanvas();
     hud.sync(world);
+    if (renderer) {
+      renderer.ensureWorldGlbsLoaded();
+      renderer.snapCameraToGameplay(world);
+      focusCanvas();
+    } else {
+      void rendererReady.then((r) => {
+        r.ensureWorldGlbsLoaded();
+        if (world.gameState === "playing") {
+          r.snapCameraToGameplay(world);
+          focusCanvas();
+        }
+      });
+    }
   };
 
   const pauseGame = () => {
@@ -211,11 +227,12 @@ function bootstrap(): void {
     },
   });
 
+  const pwa = new PwaController();
   void leaderboardUi.init();
 
   // Keyboard Controls (WASD / Arrows Steer, Space/Shift Boost, F Fire, Q Barrel Roll, C Camera, M Mute, Esc/P Pause, R Restart)
   const onKeyDown = (ev: KeyboardEvent) => {
-    if (leaderboardUi.isBlockingGameHotkeys()) return;
+    if (leaderboardUi.isBlockingGameHotkeys() || pwa.isBlockingHotkeys()) return;
     const code = ev.code;
 
     // Title screen Enter/Space start handshake
@@ -304,7 +321,7 @@ function bootstrap(): void {
   });
 
   // Canvas pointer click fires during active flight (mouse or open-sky tap)
-  renderer.renderer.domElement.addEventListener("pointerdown", (ev: PointerEvent) => {
+  stageEl.addEventListener("pointerdown", (ev: PointerEvent) => {
     if (world.gameState !== "playing") return;
     if (ev.button === 0) {
       audio.unlock();
@@ -315,7 +332,7 @@ function bootstrap(): void {
       input.barrelRoll = true;
     }
   });
-  renderer.renderer.domElement.addEventListener("contextmenu", (ev: MouseEvent) => {
+  stageEl.addEventListener("contextmenu", (ev: MouseEvent) => {
     ev.preventDefault();
   });
   window.addEventListener("pointerup", (ev: PointerEvent) => {
@@ -455,55 +472,66 @@ function bootstrap(): void {
   }
 
   // Live ResizeObserver + orientation listeners for instant smooth rotation resizing
-  const resizeObserver = new ResizeObserver(() => renderer.resize());
+  const resizeObserver = new ResizeObserver(() => renderer?.resize());
   resizeObserver.observe(stageEl);
   window.addEventListener("orientationchange", () => {
-    window.setTimeout(() => renderer.resize(), 60);
+    window.setTimeout(() => renderer?.resize(), 60);
   });
-  screen.orientation?.addEventListener?.("change", () => renderer.resize());
+  screen.orientation?.addEventListener?.("change", () => renderer?.resize());
 
   // Support `?autostart=1` query flag to jump straight into active flight
   const params = new URLSearchParams(window.location.search || "");
   if (params.get("autostart") === "1") {
     resetRun(world, "quest");
-    renderer.snapCameraToGameplay(world);
   }
 
-  // Initial HUD sync before first paint
+  // Initial HUD sync immediately before 3D engine finishes streaming
   hud.sync(world);
 
-  // Main Simulation & Render Loop (software-WebGL paced via afterDraw, GPU at 60Hz)
-  let lastTime = performance.now();
-  let lastSavedBest = world.bestScore;
+  // Lazily load the Three.js 3D renderer chunk right after first paint so the Title Screen & Leaderboard are instant
+  void import("./game/renderer").then(({ SunwingRenderer }) => {
+    const activeRenderer = new SunwingRenderer(stageEl);
+    renderer = activeRenderer;
+    rendererReadyResolve(activeRenderer);
 
-  const tick = () => {
-    const now = performance.now();
-    const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
-    lastTime = now;
-
-    stepSimulation(world, input, rawDt);
-    renderer.renderFrame(world, rawDt);
-    audio.handleEvents(world.events);
-    audio.updateContinuous(world.gameState, world.player.speed, world.phase);
-    hud.sync(world, renderer.computeGuidance(world));
-
-    if (world.bestScore > lastSavedBest) {
-      lastSavedBest = world.bestScore;
-      saveBestScore(lastSavedBest);
+    if (world.gameState === "playing") {
+      activeRenderer.ensureWorldGlbsLoaded();
+      activeRenderer.snapCameraToGameplay(world);
+      focusCanvas();
     }
 
-    if (world.gameState === "gameover" && world.runSummary) {
-      const runKey = `${world.runSummary.outcome}:${world.runSummary.score}:${world.runSummary.elapsedSec.toFixed(2)}`;
-      if (lastSubmittedRunKey !== runKey) {
-        lastSubmittedRunKey = runKey;
-        void leaderboardUi.handleRunFinished(world.runSummary);
+    let lastTime = performance.now();
+    let lastSavedBest = world.bestScore;
+
+    const tick = () => {
+      const now = performance.now();
+      const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      stepSimulation(world, input, rawDt);
+      activeRenderer.renderFrame(world, rawDt);
+      audio.handleEvents(world.events);
+      audio.updateContinuous(world.gameState, world.player.speed, world.phase);
+      hud.sync(world, activeRenderer.computeGuidance(world));
+
+      if (world.bestScore > lastSavedBest) {
+        lastSavedBest = world.bestScore;
+        saveBestScore(lastSavedBest);
       }
-    }
 
-    renderer.scheduleNextFrame(tick);
-  };
+      if (world.gameState === "gameover" && world.runSummary) {
+        const runKey = `${world.runSummary.outcome}:${world.runSummary.score}:${world.runSummary.elapsedSec.toFixed(2)}`;
+        if (lastSubmittedRunKey !== runKey) {
+          lastSubmittedRunKey = runKey;
+          void leaderboardUi.handleRunFinished(world.runSummary);
+        }
+      }
 
-  tick();
+      activeRenderer.scheduleNextFrame(tick);
+    };
+
+    tick();
+  });
 }
 
 if (document.readyState === "loading") {

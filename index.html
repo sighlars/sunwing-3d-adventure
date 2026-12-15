@@ -7,12 +7,18 @@
   <meta name="description" content="Soar across floating sky islands in a 3D flight action game. Fly through 6 glowing gold rings to break the giant T-Rex's shield, then shoot its 3 glowing crystals to win.">
   <meta property="og:title" content="SUNWING · Remix Pelican Campus Quest">
   <meta property="og:description" content="Soar across floating sky islands in a 3D flight action game. Fly through 6 glowing gold rings to break the giant T-Rex's shield, then shoot its 3 glowing crystals to win.">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230D1424'/%3E%3Cpath d='M10 38C22 22 38 14 54 14C44 26 34 38 22 48L10 38Z' fill='%23ECC054'/%3E%3Ccircle cx='44' cy='24' r='6' fill='%23FFF0B5'/%3E%3C/svg%3E">
-  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#0D1424">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SUNWING">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Plus+Jakarta+Sans:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Plus+Jakarta+Sans:wght@400;600&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Plus+Jakarta+Sans:wght@400;600&display=swap" rel="stylesheet"></noscript>
 
   <script>
     (function () {
@@ -64,6 +70,15 @@
             <path d="M7 6H4V8.5C4 10.4 5.3 11.7 7 12"/>
             <path d="M17 6H20V8.5C20 10.4 18.7 11.7 17 12"/>
           </svg>
+        </button>
+
+        <button id="btn-pwa-install" type="button" class="title-install-btn" aria-label="Install SUNWING app" title="Install App">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3V15"/>
+            <path d="M7 10L12 15L17 10"/>
+            <path d="M5 20H19"/>
+          </svg>
+          <span>Install</span>
         </button>
       </div>
     </div>
@@ -443,6 +458,31 @@
         <button id="btn-callsign-cancel" type="button" class="btn-secondary">Cancel</button>
       </div>
     </form>
+  </div>
+
+  <!-- ======================================================================
+       iOS SAFARI ADD-TO-HOME-SCREEN GUIDE MODAL
+       ====================================================================== -->
+  <div id="pwa-ios-modal" class="modal-scrim" role="dialog" aria-modal="true" aria-labelledby="pwa-ios-title">
+    <div class="modal-card pwa-ios-card">
+      <div class="modal-header">
+        <h2 id="pwa-ios-title" class="modal-title">Install SUNWING</h2>
+        <p class="modal-subtitle">Add SUNWING to your home screen for fullscreen offline flight.</p>
+      </div>
+      <ol class="pwa-ios-steps">
+        <li>Tap the <strong>Share</strong> button in Safari&apos;s toolbar.</li>
+        <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
+        <li>Tap <strong>Add</strong> to launch SUNWING as an app.</li>
+      </ol>
+      <div class="modal-actions">
+        <button id="btn-pwa-ios-close" type="button" class="btn-primary">Got It</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Non-intrusive Offline Mode Banner (appears only when disconnected) -->
+  <div id="pwa-offline-toast" class="pwa-offline-toast" role="status" aria-live="polite">
+    Offline Mode · Flight ready, scores sync when reconnected
   </div>
 
   <script type="module" src="/src/main.ts"></script>

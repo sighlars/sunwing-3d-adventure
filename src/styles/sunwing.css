@@ -49,7 +49,7 @@ body {
   font-feature-settings: "tnum" 1;
 }
 
-/* Full-Bleed 3D Stage */
+/* Full-Bleed 3D Stage (matching golden-hour sunset backdrop paints instantly before WebGL mounts) */
 .sunwing-stage {
   position: fixed;
   inset: 0;
@@ -57,7 +57,15 @@ body {
   height: 100vh;
   height: 100dvh;
   z-index: 1;
-  background: #0f1b36;
+  background: linear-gradient(
+    180deg,
+    #0a132b 0%,
+    #142142 30%,
+    #522d37 52%,
+    #d45a23 64%,
+    #7f745c 72%,
+    #4c5658 100%
+  );
   touch-action: none;
 }
 
@@ -67,6 +75,12 @@ body {
   height: 100%;
   outline: none;
   touch-action: none;
+  opacity: 0;
+  transition: opacity 280ms ease;
+}
+
+.sunwing-canvas.is-ready {
+  opacity: 1;
 }
 
 /* Low-HP Peripheral Vignette */
@@ -644,8 +658,13 @@ body[data-state="paused"] .game-hud {
 }
 
 body[data-state="paused"] #pause-modal,
-body[data-state="gameover"] #outcome-modal {
+body[data-state="gameover"] #outcome-modal,
+.modal-scrim.is-open {
   display: flex;
+}
+
+#pwa-ios-modal {
+  z-index: 85;
 }
 
 .modal-card {
@@ -2113,6 +2132,91 @@ body[data-view="leaderboard"] #pause-modal {
     width: 38px;
     height: 38px;
   }
+}
+
+/* ==========================================================================
+   PWA IN-APP INSTALL BUTTON, iOS GUIDE & OFFLINE INDICATOR
+   ========================================================================== */
+.title-install-btn {
+  appearance: none;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 15px;
+  border-radius: 4px;
+  border: 1px solid rgba(236, 192, 84, 0.56);
+  background: linear-gradient(180deg, rgba(236, 192, 84, 0.22), rgba(20, 26, 40, 0.88));
+  color: var(--sw-gold-bright);
+  font-family: var(--sw-font-display);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease, border-color 140ms ease;
+}
+
+.title-install-btn.is-visible {
+  display: inline-flex;
+}
+
+.title-install-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--sw-gold-bright);
+  background: linear-gradient(180deg, rgba(236, 192, 84, 0.34), rgba(24, 31, 48, 0.94));
+}
+
+.title-install-btn:focus-visible {
+  outline: 2px solid var(--sw-gold-bright);
+  outline-offset: 2px;
+}
+
+.pwa-ios-card {
+  max-width: 400px;
+}
+
+.pwa-ios-steps {
+  margin: 0 0 22px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--sw-ink-muted);
+}
+
+.pwa-ios-steps strong {
+  color: var(--sw-gold-bright);
+  font-weight: 600;
+}
+
+.pwa-offline-toast {
+  position: fixed;
+  left: 50%;
+  bottom: max(18px, env(safe-area-inset-bottom, 18px));
+  z-index: 95;
+  transform: translate(-50%, 16px);
+  opacity: 0;
+  pointer-events: none;
+  padding: 9px 18px;
+  background-color: rgba(15, 22, 36, 0.94);
+  border-top: 2px solid var(--sw-gold);
+  border-bottom: 1px solid rgba(236, 192, 84, 0.3);
+  color: var(--sw-gold-bright);
+  font-family: var(--sw-font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  transition: opacity 200ms ease, transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pwa-offline-toast.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -10,7 +10,6 @@ const GSTATIC_STARTER_PREFIX = 'aistudio/starter-apps/pelican-campus/';
 const EXPECTED_GYM_V5_SHA256 = 'de3a2d6df9c6255973a15b20af3ad6f4649855b7d1a909ef5296b31797411491';
 
 const GLB_SLUGS = [
-  "android_statues_v2",
   "gradient_canopy_v6",
   "pelican_hero_v3",
   "stan_trex_v5",

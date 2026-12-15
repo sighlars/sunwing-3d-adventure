@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="skyBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0B1328"/>
+      <stop offset="56%" stop-color="#192A4F"/>
+      <stop offset="86%" stop-color="#7D3B2B"/>
+      <stop offset="100%" stop-color="#C85D29"/>
+    </linearGradient>
+    <radialGradient id="sunGlow" cx="0.62" cy="0.34" r="0.46">
+      <stop offset="0%" stop-color="#FFF2B8" stop-opacity="0.95"/>
+      <stop offset="42%" stop-color="#ECC054" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#ECC054" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wingGold" x1="0.1" y1="0.8" x2="0.95" y2="0.15">
+      <stop offset="0%" stop-color="#D99B26"/>
+      <stop offset="52%" stop-color="#ECC054"/>
+      <stop offset="100%" stop-color="#FFF2C2"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#skyBg)"/>
+  <circle cx="318" cy="176" r="190" fill="url(#sunGlow)"/>
+  <circle cx="320" cy="172" r="56" fill="#FFE69A"/>
+  <circle cx="320" cy="172" r="78" stroke="#FFE18C" stroke-opacity="0.35" stroke-width="5"/>
+  <!-- Upper Swept Gull-Wing -->
+  <path d="M74 318 C134 216, 236 164, 412 162 C332 216, 250 264, 134 344 Z" fill="url(#wingGold)" stroke="#0B101C" stroke-width="10" stroke-linejoin="round"/>
+  <!-- Lower Trailing Flight Wing -->
+  <path d="M138 356 C214 282, 314 236, 444 234 C362 288, 272 336, 174 394 Z" fill="#FFF3C8" stroke="#0B101C" stroke-width="8" stroke-linejoin="round"/>
+  <!-- Crisp Gold Horizon Accent -->
+  <line x1="88" y1="418" x2="424" y2="418" stroke="#ECC054" stroke-opacity="0.65" stroke-width="6" stroke-linecap="round"/>
+</svg>

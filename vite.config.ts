@@ -1,4 +1,5 @@
 import { defineConfig, type Plugin } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
 
 function hoistImportmapsFirst(html: string): string {
   const importmapRe = /<script\b[^>]*\btype\s*=\s*['"]importmap['"][^>]*>[\s\S]*?<\/script>/gi;
@@ -36,8 +37,6 @@ function pelicanGstaticAssetsPlugin(): Plugin {
     transformIndexHtml: {
       order: 'post',
       handler(html: string) {
-        // Production bundles inline vendor/three.module.js; leaving an importmap in dist/index.html
-        // triggers Chromium/WebKit TypeError when browser extensions inject module scripts at document_start.
         return isBuild ? stripImportmapsForBundle(html) : hoistImportmapsFirst(html);
       },
     },
@@ -46,7 +45,122 @@ function pelicanGstaticAssetsPlugin(): Plugin {
 
 export default defineConfig({
   base: '/',
-  plugins: [pelicanGstaticAssetsPlugin()],
+  plugins: [
+    pelicanGstaticAssetsPlugin(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      includeAssets: [
+        'icon.svg',
+        'apple-touch-icon.png',
+        'pwa-192x192.png',
+        'pwa-512x512.png',
+        'pwa-maskable-512x512.png',
+      ],
+      manifest: {
+        id: '/',
+        name: 'SUNWING · Sky Island Adventure',
+        short_name: 'SUNWING',
+        description:
+          "Soar across floating sky islands in a 3D flight action game. Fly through 6 gold rings to break the giant T-Rex's shield, then shoot its 3 crystals to win.",
+        start_url: '/',
+        scope: '/',
+        display: 'standalone',
+        orientation: 'landscape',
+        theme_color: '#0D1424',
+        background_color: '#0D1424',
+        categories: ['games', 'entertainment'],
+        icons: [
+          {
+            src: '/pwa-192x192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
+      },
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+        navigateFallback: '/index.html',
+        navigateFallbackDenylist: [/^\/api\//, /^\/ws\//],
+        runtimeCaching: [
+          {
+            urlPattern: /\/assets\/glb\/.*\.glb$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'sunwing-3d-models',
+              expiration: {
+                maxEntries: 12,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'google-fonts-cache',
+              expiration: {
+                maxEntries: 10,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'gstatic-fonts-cache',
+              expiration: {
+                maxEntries: 10,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: /\/api\/leaderboard/i,
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'sunwing-leaderboard-cache',
+              networkTimeoutSeconds: 4,
+              expiration: {
+                maxEntries: 6,
+                maxAgeSeconds: 60 * 60 * 24,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+        ],
+      },
+      devOptions: {
+        enabled: true,
+        type: 'module',
+      },
+    }),
+  ],
   server: {
     port: 3000,
     host: '0.0.0.0',

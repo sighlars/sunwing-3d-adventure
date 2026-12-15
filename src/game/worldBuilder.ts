@@ -1,5 +1,4 @@
 import * as THREE from "../../vendor/three.module.js";
-import { GLTFLoader } from "../../vendor/GLTFLoader.js";
 import { CITADEL_POS, OCEAN_Y, RELAY_LAYOUT } from "./sim";
 import type { GamePhase, RelayRing, StanBossState, Vec3 } from "./types";
 
@@ -609,15 +608,30 @@ export class ArchipelagoWorld {
     });
   }
 
+  private worldGlbsPromise: Promise<void> | null = null;
+
   /**
-   * Asynchronously hydrates the archipelago with the real bundled high-fidelity GLB models:
-   * - `stan_trex_v5.glb`: Colossal articulated fossil guardian on the central Citadel Spire
-   * - `tpu_8i.glb`: Shimmering gold-and-teal wafers suspended in all 6 Sky-Rings
-   * - `gradient_canopy_v6.glb` & `android_statues_v2.glb`: Monumental sanctuaries crowning floating islands
-   * - `waymo_gen6_v4.glb`: Prototype cached for hovering Sky-Skimmer Sentinel flankers
+   * Progressively hydrates the archipelago with bundled GLB models in priority order,
+   * yielding between models so initial load and active flight stay smooth and non-blocking.
    */
-  public async loadWorldGlbs(): Promise<void> {
-    const loader = new GLTFLoader();
+  public loadWorldGlbs(): Promise<void> {
+    if (this.worldGlbsPromise) return this.worldGlbsPromise;
+    this.worldGlbsPromise = this.streamWorldGlbs();
+    return this.worldGlbsPromise;
+  }
+
+  private async streamWorldGlbs(): Promise<void> {
+    let loader: InstanceType<typeof import("../../vendor/GLTFLoader.js").GLTFLoader>;
+    try {
+      const { GLTFLoader } = await import("../../vendor/GLTFLoader.js");
+      loader = new GLTFLoader();
+    } catch {
+      return;
+    }
+    const yieldFrame = () =>
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 40);
+      });
     const safeLoad = async (slug: string): Promise<THREE.Group | null> => {
       try {
         const gltf = (await loader.loadAsync(`/assets/glb/${slug}.glb`)) as {
@@ -629,14 +643,29 @@ export class ArchipelagoWorld {
       }
     };
 
-    const [stanScene, tpuScene, canopyScene, waymoScene] = await Promise.all([
-      safeLoad("stan_trex_v5"),
-      safeLoad("tpu_8i"),
-      safeLoad("gradient_canopy_v6"),
-      safeLoad("waymo_gen6_v4"),
-    ]);
+    // 1. Smallest & first visible in flight: TPU-8i Wafers inside all 6 Sky-Rings (625 KB)
+    const tpuScene = await safeLoad("tpu_8i");
+    if (tpuScene) {
+      for (const rv of this.relayVisuals) {
+        rv.waferMount.clear();
+        const wafer = tpuScene.clone(true);
+        wafer.scale.setScalar(4.8);
+        wafer.traverse((obj: THREE.Object3D) => {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.isMesh && mesh.material instanceof THREE.MeshStandardMaterial) {
+            const cloned = mesh.material.clone();
+            cloned.emissive = new THREE.Color(0x8c5a10);
+            cloned.emissiveIntensity = 0.35;
+            mesh.material = cloned;
+          }
+        });
+        rv.waferMount.add(wafer);
+      }
+    }
+    await yieldFrame();
 
-    // 1. Mount Colossal Articulated Stan T-Rex (5.6x scale!)
+    // 2. Central Boss: Colossal Articulated Stan T-Rex (1.5 MB)
+    const stanScene = await safeLoad("stan_trex_v5");
     if (stanScene) {
       const stanWrap = new THREE.Group();
       const body = stanScene.getObjectByName("Stan_Body_V5") || stanScene;
@@ -657,34 +686,24 @@ export class ArchipelagoWorld {
       });
       stanWrap.add(bodyClone);
       stanWrap.scale.setScalar(5.8);
-      stanWrap.position.y = -3.1; // Plant feet firmly on Citadel top deck
+      stanWrap.position.y = -3.1;
       this.stanNeckHead = stanWrap.getObjectByName("Stan_Neck_Head_V5") ?? null;
       this.stanLowerJaw = stanWrap.getObjectByName("Stan_Lower_Jaw_V5") ?? null;
 
       this.stanMount.add(stanWrap);
       this.stanFallback.visible = false;
     }
+    await yieldFrame();
 
-    // 2. Mount Real TPU-8i Wafers inside all 6 Sky-Rings
-    if (tpuScene) {
-      for (const rv of this.relayVisuals) {
-        rv.waferMount.clear();
-        const wafer = tpuScene.clone(true);
-        wafer.scale.setScalar(4.8);
-        wafer.traverse((obj: THREE.Object3D) => {
-          const mesh = obj as THREE.Mesh;
-          if (mesh.isMesh && mesh.material instanceof THREE.MeshStandardMaterial) {
-            const cloned = mesh.material.clone();
-            cloned.emissive = new THREE.Color(0x8c5a10);
-            cloned.emissiveIntensity = 0.35;
-            mesh.material = cloned;
-          }
-        });
-        rv.waferMount.add(wafer);
-      }
+    // 3. Sky-Skimmer Sentinel prototype (1.6 MB)
+    const waymoScene = await safeLoad("waymo_gen6_v4");
+    if (waymoScene) {
+      this.waymoPrototype = waymoScene;
     }
+    await yieldFrame();
 
-    // 3. Crown two hero floating islands with reimagined floating Gradient Canopy sanctuaries
+    // 4. Distant Sanctuary Canopies (3.6 MB — loaded last)
+    const canopyScene = await safeLoad("gradient_canopy_v6");
     if (canopyScene) {
       const targetIndices = [1, 4];
       for (const idx of targetIndices) {
@@ -695,11 +714,6 @@ export class ArchipelagoWorld {
         canopy.position.set(0, 2.3, 0);
         anchor.group.add(canopy);
       }
-    }
-
-    // 4. Cache Waymo Gen6 prototype for Sky-Skimmer Sentinels
-    if (waymoScene) {
-      this.waymoPrototype = waymoScene;
     }
   }
 
