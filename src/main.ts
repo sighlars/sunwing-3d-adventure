@@ -1,4 +1,5 @@
 import "./styles/sunwing.css";
+import { inject } from "@vercel/analytics";
 import {
   createEmptyInput,
   createInitialSimState,
@@ -32,7 +33,50 @@ function saveBestScore(score: number): void {
   }
 }
 
+function isMobileDevice(): boolean {
+  return (
+    window.matchMedia?.("(pointer: coarse)").matches ||
+    "ontouchstart" in window ||
+    Math.min(window.innerWidth, window.innerHeight) <= 820
+  );
+}
+
+/**
+ * Automatically enters fullscreen (when permitted) and locks mobile devices to landscape
+ * on user tap via the Screen Orientation API, degrading gracefully on browsers like iOS Safari.
+ */
+async function requestMobileLandscape(): Promise<void> {
+  if (!isMobileDevice()) return;
+  try {
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (!document.fullscreenElement) {
+      if (typeof docEl.requestFullscreen === "function") {
+        await docEl.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
+      } else if (typeof docEl.webkitRequestFullscreen === "function") {
+        await Promise.resolve(docEl.webkitRequestFullscreen()).catch(() => undefined);
+      }
+    }
+  } catch {
+    // Ignore fullscreen denial
+  }
+  try {
+    const orient = screen.orientation as ScreenOrientation & {
+      lock?: (orientation: string) => Promise<void>;
+    };
+    if (orient && typeof orient.lock === "function") {
+      await orient.lock("landscape");
+    }
+  } catch {
+    // Gracefully fall back if OS/browser restricts programmatic orientation lock
+  }
+}
+
 function bootstrap(): void {
+  // Enable Vercel Web Analytics
+  inject();
+
   const stageEl = document.getElementById("sunwing-stage");
   if (!stageEl) return;
 
@@ -41,17 +85,43 @@ function bootstrap(): void {
   const audio = new SunwingAudio();
   const renderer = new SunwingRenderer(stageEl);
 
+  const stickZone = document.getElementById("touch-stick-zone");
+  const stickKnob = document.getElementById("touch-stick-knob");
+  const btnTouchShoot = document.getElementById("touch-btn-shoot");
+  const btnTouchBoost = document.getElementById("touch-btn-boost");
+  const btnTouchDodge = document.getElementById("touch-btn-dodge");
+
+  let stickPointerId: number | null = null;
+  let shootPointerId: number | null = null;
+  let boostPointerId: number | null = null;
+  let dodgePointerId: number | null = null;
+
+  const resetTouchVisuals = () => {
+    stickPointerId = null;
+    shootPointerId = null;
+    boostPointerId = null;
+    dodgePointerId = null;
+    stickZone?.classList.remove("is-active");
+    if (stickKnob) stickKnob.style.transform = "translate3d(0, 0, 0)";
+    btnTouchShoot?.classList.remove("is-pressed");
+    btnTouchBoost?.classList.remove("is-pressed");
+    btnTouchDodge?.classList.remove("is-pressed");
+  };
+
   const clearHeldInputs = () => {
     input.pitchUp = false;
     input.pitchDown = false;
     input.turnLeft = false;
     input.turnRight = false;
+    input.turnAxis = 0;
+    input.pitchAxis = 0;
     input.boost = false;
     input.fire = false;
     input.barrelRoll = false;
     input.justFired = false;
     input.justBarrelRolled = false;
     input.justBoosted = false;
+    resetTouchVisuals();
   };
 
   const focusCanvas = () => {
@@ -65,6 +135,7 @@ function bootstrap(): void {
 
   const startGame = (mode: GameMode) => {
     audio.unlock();
+    void requestMobileLandscape();
     clearHeldInputs();
     resetRun(world, mode);
     renderer.snapCameraToGameplay(world);
@@ -83,6 +154,7 @@ function bootstrap(): void {
   const resumeGame = () => {
     if (world.gameState !== "paused") return;
     audio.unlock();
+    void requestMobileLandscape();
     clearHeldInputs();
     setGameState(world, "playing");
     focusCanvas();
@@ -201,7 +273,7 @@ function bootstrap(): void {
     if (document.hidden) clearHeldInputs();
   });
 
-  // Canvas pointer click fires Sonic Quill Pulse during active flight
+  // Canvas pointer click fires during active flight (mouse or open-sky tap)
   renderer.renderer.domElement.addEventListener("pointerdown", (ev: PointerEvent) => {
     if (world.gameState !== "playing") return;
     if (ev.button === 0) {
@@ -216,14 +288,149 @@ function bootstrap(): void {
   renderer.renderer.domElement.addEventListener("contextmenu", (ev: MouseEvent) => {
     ev.preventDefault();
   });
-  window.addEventListener("pointerup", () => {
+  window.addEventListener("pointerup", (ev: PointerEvent) => {
+    if (ev.pointerId === stickPointerId || ev.pointerId === shootPointerId || ev.pointerId === boostPointerId || ev.pointerId === dodgePointerId) {
+      return;
+    }
     input.fire = false;
     input.barrelRoll = false;
   });
 
-  // Live ResizeObserver for exact canvas aspect sizing
+  // Smooth multi-touch Analog Flight Thumbstick (Pointer Capture so left & right thumbs never collide!)
+  if (stickZone && stickKnob) {
+    const updateStickFromEvent = (ev: PointerEvent) => {
+      const rect = stickZone.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const maxR = Math.max(24, rect.width * 0.36);
+      let dx = ev.clientX - cx;
+      let dy = ev.clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) {
+        dx = (dx / dist) * maxR;
+        dy = (dy / dist) * maxR;
+      }
+      stickKnob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+
+      // Apply comfortable deadzone + smooth non-linear sensitivity curve for feather-light steering
+      const shapeAxis = (raw: number): number => {
+        const abs = Math.abs(raw);
+        if (abs < 0.12) return 0;
+        const norm = (abs - 0.12) / 0.88;
+        return Math.sign(raw) * Math.pow(norm, 1.25);
+      };
+
+      // Left drag (-dx) -> +turnAxis (turn left); Up drag (-dy) -> +pitchAxis (pitch up)
+      input.turnAxis = shapeAxis(-dx / maxR);
+      input.pitchAxis = shapeAxis(-dy / maxR);
+    };
+
+    const releaseStick = (ev: PointerEvent) => {
+      if (ev.pointerId !== stickPointerId) return;
+      stickPointerId = null;
+      input.turnAxis = 0;
+      input.pitchAxis = 0;
+      stickZone.classList.remove("is-active");
+      stickKnob.style.transform = "translate3d(0, 0, 0)";
+    };
+
+    stickZone.addEventListener("pointerdown", (ev: PointerEvent) => {
+      if (world.gameState !== "playing") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      audio.unlock();
+      stickPointerId = ev.pointerId;
+      try { stickZone.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      stickZone.classList.add("is-active");
+      updateStickFromEvent(ev);
+    });
+    stickZone.addEventListener("pointermove", (ev: PointerEvent) => {
+      if (ev.pointerId !== stickPointerId) return;
+      ev.preventDefault();
+      updateStickFromEvent(ev);
+    });
+    stickZone.addEventListener("pointerup", releaseStick);
+    stickZone.addEventListener("pointercancel", releaseStick);
+    stickZone.addEventListener("lostpointercapture", releaseStick);
+  }
+
+  // Dedicated Right-Thumb Shoot, Boost, and Dodge Buttons
+  if (btnTouchShoot) {
+    const releaseShoot = (ev: PointerEvent) => {
+      if (ev.pointerId !== shootPointerId) return;
+      shootPointerId = null;
+      input.fire = false;
+      btnTouchShoot.classList.remove("is-pressed");
+    };
+    btnTouchShoot.addEventListener("pointerdown", (ev: PointerEvent) => {
+      if (world.gameState !== "playing") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      audio.unlock();
+      shootPointerId = ev.pointerId;
+      try { btnTouchShoot.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      btnTouchShoot.classList.add("is-pressed");
+      input.justFired = true;
+      input.fire = true;
+    });
+    btnTouchShoot.addEventListener("pointerup", releaseShoot);
+    btnTouchShoot.addEventListener("pointercancel", releaseShoot);
+    btnTouchShoot.addEventListener("lostpointercapture", releaseShoot);
+  }
+
+  if (btnTouchBoost) {
+    const releaseBoost = (ev: PointerEvent) => {
+      if (ev.pointerId !== boostPointerId) return;
+      boostPointerId = null;
+      input.boost = false;
+      btnTouchBoost.classList.remove("is-pressed");
+    };
+    btnTouchBoost.addEventListener("pointerdown", (ev: PointerEvent) => {
+      if (world.gameState !== "playing") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      audio.unlock();
+      boostPointerId = ev.pointerId;
+      try { btnTouchBoost.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      btnTouchBoost.classList.add("is-pressed");
+      input.justBoosted = true;
+      input.boost = true;
+    });
+    btnTouchBoost.addEventListener("pointerup", releaseBoost);
+    btnTouchBoost.addEventListener("pointercancel", releaseBoost);
+    btnTouchBoost.addEventListener("lostpointercapture", releaseBoost);
+  }
+
+  if (btnTouchDodge) {
+    const releaseDodge = (ev: PointerEvent) => {
+      if (ev.pointerId !== dodgePointerId) return;
+      dodgePointerId = null;
+      input.barrelRoll = false;
+      btnTouchDodge.classList.remove("is-pressed");
+    };
+    btnTouchDodge.addEventListener("pointerdown", (ev: PointerEvent) => {
+      if (world.gameState !== "playing") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      audio.unlock();
+      dodgePointerId = ev.pointerId;
+      try { btnTouchDodge.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+      btnTouchDodge.classList.add("is-pressed");
+      input.justBarrelRolled = true;
+      input.barrelRoll = true;
+    });
+    btnTouchDodge.addEventListener("pointerup", releaseDodge);
+    btnTouchDodge.addEventListener("pointercancel", releaseDodge);
+    btnTouchDodge.addEventListener("lostpointercapture", releaseDodge);
+  }
+
+  // Live ResizeObserver + orientation listeners for instant smooth rotation resizing
   const resizeObserver = new ResizeObserver(() => renderer.resize());
   resizeObserver.observe(stageEl);
+  window.addEventListener("orientationchange", () => {
+    window.setTimeout(() => renderer.resize(), 60);
+  });
+  screen.orientation?.addEventListener?.("change", () => renderer.resize());
 
   // Support `?autostart=1` query flag to jump straight into active flight
   const params = new URLSearchParams(window.location.search || "");

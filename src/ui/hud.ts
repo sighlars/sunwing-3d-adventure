@@ -60,7 +60,6 @@ export class SunwingHud {
   // Top-center Objective
   private readonly objectiveLabel: HTMLElement;
   private readonly objectiveValue: HTMLElement;
-  private readonly objectiveHint: HTMLElement;
   private readonly relaySockets: HTMLElement;
   private readonly bossCoresRow: HTMLElement;
 
@@ -70,12 +69,8 @@ export class SunwingHud {
   private readonly btnCamera: HTMLButtonElement;
   private readonly btnMute: HTMLButtonElement;
 
-  // Waypoint, Aim Lock, Callout, Quick Controls & Telemetry
-  private readonly waypointEl: HTMLElement;
-  private readonly waypointArrow: HTMLElement;
-  private readonly waypointLabel: HTMLElement;
+  // Reticle, Milestone Callout & Telemetry
   private readonly reticleWrap: HTMLElement;
-  private readonly quickControlsEl: HTMLElement;
   private readonly calloutEl: HTMLElement;
   private readonly calloutTitle: HTMLElement;
   private readonly calloutSub: HTMLElement;
@@ -129,7 +124,6 @@ export class SunwingHud {
 
     this.objectiveLabel = byId("objective-label");
     this.objectiveValue = byId("objective-value");
-    this.objectiveHint = byId("objective-hint");
     this.relaySockets = byId("relay-sockets");
     this.bossCoresRow = byId("boss-cores-row");
 
@@ -138,11 +132,7 @@ export class SunwingHud {
     this.btnCamera = byId<HTMLButtonElement>("btn-hud-camera");
     this.btnMute = byId<HTMLButtonElement>("btn-hud-mute");
 
-    this.waypointEl = byId("target-waypoint");
-    this.waypointArrow = byId("waypoint-arrow");
-    this.waypointLabel = byId("waypoint-label");
     this.reticleWrap = byId("center-reticle-wrap");
-    this.quickControlsEl = byId("quick-controls-hint");
     this.calloutEl = byId("cinema-callout");
     this.calloutTitle = byId("cinema-callout-title");
     this.calloutSub = byId("cinema-callout-sub");
@@ -266,10 +256,6 @@ export class SunwingHud {
       if (world.phase < 3) {
         this.objectiveLabel.textContent = "GOLD RINGS";
         this.objectiveValue.textContent = `${claimedCount} / ${world.relays.length}`;
-        this.objectiveHint.textContent =
-          world.mode === "freeflight"
-            ? "Explore freely or fly through gold rings"
-            : "Fly through the next gold ring";
         this.relaySockets.classList.remove("is-hidden");
         this.bossCoresRow.classList.remove("is-active");
         this.relaySockets.innerHTML = world.relays
@@ -278,7 +264,6 @@ export class SunwingHud {
       } else {
         this.objectiveLabel.textContent = "BOSS CRYSTALS";
         this.objectiveValue.textContent = `${world.boss.coresRemaining} / ${world.boss.totalCores}`;
-        this.objectiveHint.textContent = "Shoot the glowing crystals around the T-Rex";
         this.relaySockets.classList.add("is-hidden");
         this.bossCoresRow.classList.add("is-active");
         let pips = "";
@@ -312,27 +297,11 @@ export class SunwingHud {
       this.altVal.textContent = String(alt);
     }
 
-    // 8. On-Screen Waypoint, Aim-Lock Reticle, Quick Controls & Callout Cues
-    if (guidance && world.gameState === "playing" && guidance.hasTarget) {
-      this.waypointEl.classList.add("is-visible");
-      this.waypointEl.classList.toggle("is-offscreen", guidance.offscreen);
-      this.waypointEl.classList.toggle("is-crystal", guidance.targetKind === "crystal");
-      this.waypointEl.style.transform = `translate3d(${Math.round(guidance.screenX)}px, ${Math.round(guidance.screenY)}px, 0) translate(-50%, -50%)`;
-      if (guidance.offscreen) {
-        this.waypointArrow.style.transform = `rotate(${guidance.angleRad.toFixed(3)}rad)`;
-      }
-      this.waypointLabel.textContent = `${guidance.label} · ${guidance.distanceM}M`;
-    } else {
-      this.waypointEl.classList.remove("is-visible");
-    }
-
+    // 8. Diegetic Aim-Lock Reticle Glow & Milestone Cues (no in-game text guides)
     this.reticleWrap.classList.toggle(
       "is-locked",
       Boolean(guidance && world.gameState === "playing" && guidance.aimLocked)
     );
-
-    const showQuickControls = world.gameState === "playing" && world.elapsedSec < 12;
-    this.quickControlsEl.classList.toggle("is-visible", showQuickControls);
 
     const showCallout = world.gameState === "playing" && world.calloutTimer > 0 && world.calloutText !== "";
     this.calloutEl.classList.toggle("is-visible", showCallout);
@@ -341,18 +310,9 @@ export class SunwingHud {
       this.calloutSub.textContent = world.calloutSub;
     }
 
-    const showThreatCue =
-      world.gameState === "playing" &&
-      Boolean(guidance?.incomingThreat) &&
-      world.maneuverTimer <= 0;
-    const showManeuver =
-      world.gameState === "playing" &&
-      ((world.maneuverTimer > 0 && world.maneuverCue !== "") || showThreatCue);
+    const showManeuver = world.gameState === "playing" && world.maneuverTimer > 0 && world.maneuverCue !== "";
     this.maneuverCue.classList.toggle("is-visible", showManeuver);
-    this.maneuverCue.classList.toggle("is-danger", showThreatCue);
-    if (showThreatCue) {
-      this.maneuverCue.textContent = "INCOMING! PRESS Q TO DODGE";
-    } else if (showManeuver) {
+    if (showManeuver) {
       this.maneuverCue.textContent = world.maneuverCue;
     }
 

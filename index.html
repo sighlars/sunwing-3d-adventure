@@ -2,12 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>SUNWING · Remix Pelican Campus Quest</title>
   <meta name="description" content="Soar across floating sky islands in a 3D flight action game. Fly through 6 glowing gold rings to break the giant T-Rex's shield, then shoot its 3 glowing crystals to win.">
   <meta property="og:title" content="SUNWING · Remix Pelican Campus Quest">
   <meta property="og:description" content="Soar across floating sky islands in a 3D flight action game. Fly through 6 glowing gold rings to break the giant T-Rex's shield, then shoot its 3 glowing crystals to win.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230D1424'/%3E%3Cpath d='M10 38C22 22 38 14 54 14C44 26 34 38 22 48L10 38Z' fill='%23ECC054'/%3E%3Ccircle cx='44' cy='24' r='6' fill='%23FFF0B5'/%3E%3C/svg%3E">
+  <link rel="manifest" href="./manifest.json">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -73,7 +74,8 @@
     </div>
 
     <div class="title-controls-hint" aria-label="Flight Controls">
-      WASD / Arrows: Fly &nbsp;·&nbsp; Space: Boost &nbsp;·&nbsp; Click / F: Shoot &nbsp;·&nbsp; Q: Dodge Roll
+      <span class="controls-desktop">Arrow Keys: Fly &nbsp;·&nbsp; Space: Boost &nbsp;·&nbsp; Click / F: Shoot &nbsp;·&nbsp; Q: Dodge Roll</span>
+      <span class="controls-touch">Left Thumb: Fly &nbsp;·&nbsp; Right Buttons: Shoot, Boost &amp; Dodge</span>
     </div>
   </section>
 
@@ -99,15 +101,14 @@
       </div>
     </section>
 
-    <!-- Top-Center: Clear Current Goal (6 Gold Rings -> 3 Boss Crystals) -->
-    <section class="hud-panel hud-top-center" aria-label="Current Goal">
+    <!-- Top-Center: 6 Gold Rings / 3 Boss Crystals -->
+    <section class="hud-panel hud-top-center" aria-label="Mission Progress">
       <div class="objective-title-row">
         <span id="objective-label" class="hud-kicker">GOLD RINGS</span>
         <span id="objective-value" class="objective-value tabular-nums">0 / 6</span>
       </div>
       <div id="relay-sockets" class="relay-sockets"></div>
       <div id="boss-cores-row" class="boss-cores-row" aria-label="Boss Crystals"></div>
-      <div id="objective-hint" class="objective-hint">Fly through the next gold ring</div>
     </section>
 
     <!-- Top-Right: Score, Combo & Compact Square Utility Controls -->
@@ -149,18 +150,7 @@
       </div>
     </div>
 
-    <!-- Floating On-Screen Target Waypoint (guides player straight to next Gold Ring or Boss Crystal) -->
-    <div id="target-waypoint" class="target-waypoint" aria-hidden="true">
-      <div id="waypoint-arrow" class="waypoint-arrow">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-          <path d="M5 12H19M19 12L12.5 5.5M19 12L12.5 18.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </div>
-      <div class="waypoint-diamond"></div>
-      <div id="waypoint-label" class="waypoint-label tabular-nums">NEXT RING · 80M</div>
-    </div>
-
-    <!-- Exact Center Aviation Aim Reticle (lights up when target is lined up to shoot) -->
+    <!-- Exact Center Aviation Aim Reticle (subtly glows when target is lined up) -->
     <div id="center-reticle-wrap" class="center-reticle-wrap" aria-hidden="true">
       <svg class="center-reticle" viewBox="0 0 48 48" fill="none">
         <path d="M8 24H17M31 24H40" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
@@ -168,10 +158,9 @@
         <path d="M19 28L24 23L29 28" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
         <circle cx="24" cy="24" r="1.9" fill="#FBF6EB"/>
       </svg>
-      <div id="reticle-lock-tag" class="reticle-lock-tag">CLICK / F TO SHOOT</div>
     </div>
 
-    <!-- Transient Phase Callout -->
+    <!-- Transient Milestone Callout -->
     <div id="cinema-callout" class="cinema-callout" role="status" aria-live="polite">
       <div id="cinema-callout-title" class="cinema-callout-title"></div>
       <div id="cinema-callout-sub" class="cinema-callout-sub"></div>
@@ -182,14 +171,6 @@
       <div class="radar-frame" aria-label="Sky Map">
         <canvas id="sky-radar" class="radar-canvas" width="104" height="104"></canvas>
       </div>
-    </div>
-
-    <!-- Bottom-Center Gentle First-Flight Controls Bar (auto-fades once you're flying) -->
-    <div id="quick-controls-hint" class="quick-controls-hint" aria-hidden="true">
-      <span><kbd>WASD</kbd> / <kbd>Arrows</kbd> Fly</span>
-      <span><kbd>Space</kbd> Boost</span>
-      <span><kbd>Click</kbd> / <kbd>F</kbd> Shoot</span>
-      <span><kbd>Q</kbd> Dodge</span>
     </div>
 
     <!-- Bottom-Right Speed & Height Readout -->
@@ -210,6 +191,31 @@
         </div>
       </section>
     </div>
+
+    <!-- Mobile Dual-Thumb Flight Controls (shown automatically on touch / phone screens during play) -->
+    <div id="mobile-touch-controls" class="mobile-touch-controls" aria-label="Touch Flight Controls">
+      <!-- Left Analog Flight Pad -->
+      <div id="touch-stick-zone" class="touch-stick-zone" role="application" aria-label="Fly Steering Stick">
+        <span class="stick-arrow stick-up" aria-hidden="true">▲</span>
+        <span class="stick-arrow stick-down" aria-hidden="true">▼</span>
+        <span class="stick-arrow stick-left" aria-hidden="true">◀</span>
+        <span class="stick-arrow stick-right" aria-hidden="true">▶</span>
+        <div id="touch-stick-knob" class="touch-stick-knob"></div>
+      </div>
+
+      <!-- Right Ergonomic Action Buttons -->
+      <div class="touch-action-cluster">
+        <button id="touch-btn-boost" type="button" class="touch-action-btn touch-btn-boost" aria-label="Boost Speed">
+          <span>BOOST</span>
+        </button>
+        <button id="touch-btn-dodge" type="button" class="touch-action-btn touch-btn-dodge" aria-label="Dodge Roll">
+          <span>DODGE</span>
+        </button>
+        <button id="touch-btn-shoot" type="button" class="touch-action-btn touch-btn-shoot" aria-label="Shoot">
+          <span>SHOOT</span>
+        </button>
+      </div>
+    </div>
   </div>
 
   <!-- ======================================================================
@@ -219,17 +225,6 @@
     <div class="modal-card">
       <div class="modal-header">
         <h2 id="pause-title" class="modal-title">Paused</h2>
-        <p class="modal-subtitle">
-          Goal: Fly through 6 gold rings to break the giant T-Rex's shield, then shoot its 3 glowing crystals.
-        </p>
-      </div>
-      <div class="controls-grid" aria-label="Controls">
-        <div class="control-item"><kbd>WASD</kbd> / <kbd>Arrows</kbd><span>Fly &amp; Steer</span></div>
-        <div class="control-item"><kbd>Space</kbd><span>Boost Speed</span></div>
-        <div class="control-item"><kbd>Click</kbd> / <kbd>F</kbd><span>Shoot</span></div>
-        <div class="control-item"><kbd>Q</kbd><span>Dodge Roll</span></div>
-        <div class="control-item"><kbd>C</kbd><span>Switch Camera</span></div>
-        <div class="control-item"><kbd>Esc</kbd><span>Pause / Resume</span></div>
       </div>
       <div class="modal-actions">
         <button id="btn-pause-resume" type="button" class="btn-primary">Resume</button>

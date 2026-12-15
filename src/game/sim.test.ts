@@ -213,3 +213,20 @@ test("waypoint helper guides to next gold ring then boss crystal, and aim-lock d
   assert.equal(hasAimLockTarget(world), true);
 });
 
+test("analog mobile thumbstick axes steer yaw, bank roll, and pitch smoothly", () => {
+  const world = createInitialSimState();
+  resetRun(world, "quest");
+  const input = createEmptyInput();
+  input.turnAxis = 0.6; // smooth partial left turn
+  input.pitchAxis = 0.5; // smooth partial climb
+
+  for (let i = 0; i < 30; i++) {
+    stepSimulation(world, input, 1 / 60);
+  }
+
+  assert.ok(world.player.yaw > 0.3, "Positive turnAxis should steer smoothly left");
+  assert.ok(world.player.roll > 0.25, "Positive turnAxis should bank wings proportionally");
+  assert.ok(world.player.pitch > 0.2, "Positive pitchAxis should pitch smoothly upward");
+});
+
+

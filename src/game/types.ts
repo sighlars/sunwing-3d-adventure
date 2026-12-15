@@ -15,6 +15,10 @@ export interface InputState {
   pitchDown: boolean;
   turnLeft: boolean;
   turnRight: boolean;
+  /** Continuous analog steering from mobile thumbstick (-1 right .. +1 left) */
+  turnAxis: number;
+  /** Continuous analog pitch from mobile thumbstick (-1 dive .. +1 climb) */
+  pitchAxis: number;
   boost: boolean;
   fire: boolean;
   barrelRoll: boolean;

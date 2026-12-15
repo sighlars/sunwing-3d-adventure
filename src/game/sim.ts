@@ -85,6 +85,8 @@ export function createEmptyInput(): InputState {
     pitchDown: false,
     turnLeft: false,
     turnRight: false,
+    turnAxis: 0,
+    pitchAxis: 0,
     boost: false,
     fire: false,
     barrelRoll: false,
@@ -287,12 +289,9 @@ export function resetRun(world: SimWorldState, mode: GameMode = world.mode): voi
   world.mode = mode;
   world.cameraMode = cam;
   world.gameState = "playing";
-  world.calloutText = mode === "freeflight" ? "FREE FLIGHT" : "FLY THROUGH 6 GOLD RINGS";
-  world.calloutSub =
-    mode === "freeflight"
-      ? "Fly freely and explore the sky islands"
-      : "Follow the golden arrow to each ring";
-  world.calloutTimer = 3.6;
+  world.calloutText = "";
+  world.calloutSub = "";
+  world.calloutTimer = 0;
 }
 
 export function setGameState(world: SimWorldState, next: GameState): void {
@@ -498,9 +497,9 @@ function advancePhaseIfNeeded(world: SimWorldState): void {
     if (nextPhase === 2) {
       world.boss.awakened = true;
       world.boss.attackTimer = 3.2;
-      world.calloutText = "HALFWAY THERE · 3 RINGS LEFT";
-      world.calloutSub = "Watch for red drones — Click or press F to shoot";
-      world.calloutTimer = 4.0;
+      world.calloutText = "3 RINGS LEFT";
+      world.calloutSub = "";
+      world.calloutTimer = 2.4;
       // Add a Storm-Seeker Charger and another Flanker
       if (world.mode === "quest") {
         world.enemies.push(spawnCharger(world.nextEntityId++, 1.2, 85, 52));
@@ -512,9 +511,9 @@ function advancePhaseIfNeeded(world: SimWorldState): void {
       world.boss.attackTimer = 2.6;
       world.player.boostEnergy = 100;
       world.player.surgeTimer = 4.5;
-      world.calloutText = "SHIELD BROKEN! BOSS FIGHT";
-      world.calloutSub = "Shoot the 3 glowing crystals orbiting the giant T-Rex";
-      world.calloutTimer = 4.5;
+      world.calloutText = "BOSS FIGHT";
+      world.calloutSub = "";
+      world.calloutTimer = 2.8;
       world.maneuverCue = "FULL BOOST!";
       world.maneuverTimer = 2.4;
       // Spawn the 3 orbiting Boss Cores around Stan's Citadel
@@ -532,8 +531,10 @@ function advancePhaseIfNeeded(world: SimWorldState): void {
 
 function stepPlayerFlight(world: SimWorldState, input: InputState, dt: number): void {
   const p = world.player;
-  const turnInput = (input.turnLeft ? 1 : 0) - (input.turnRight ? 1 : 0);
-  const pitchInput = (input.pitchUp ? 1 : 0) - (input.pitchDown ? 1 : 0);
+  const digitalTurn = (input.turnLeft ? 1 : 0) - (input.turnRight ? 1 : 0);
+  const digitalPitch = (input.pitchUp ? 1 : 0) - (input.pitchDown ? 1 : 0);
+  const turnInput = clamp(digitalTurn + input.turnAxis, -1, 1);
+  const pitchInput = clamp(digitalPitch + input.pitchAxis, -1, 1);
 
   // Barrel roll trigger (edge-triggered, Q key)
   if (p.barrelRollCooldown > 0) p.barrelRollCooldown = Math.max(0, p.barrelRollCooldown - dt);

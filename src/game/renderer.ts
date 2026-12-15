@@ -125,8 +125,11 @@ export class SunwingRenderer {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
+    const isMobileViewport =
+      Math.min(window.innerWidth, window.innerHeight) <= 820 ||
+      window.matchMedia?.("(pointer: coarse)").matches;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isMobileViewport ? 1.5 : 2)
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -158,8 +161,9 @@ export class SunwingRenderer {
     this.keyLight = new THREE.DirectionalLight("#ffd494", 2.35);
     this.keyLight.position.set(-80, 95, -240);
     if (!this.isSoftwareGl) {
+      const shadowRes = isMobileViewport ? 512 : 1024;
       this.keyLight.castShadow = true;
-      this.keyLight.shadow.mapSize.set(1024, 1024);
+      this.keyLight.shadow.mapSize.set(shadowRes, shadowRes);
       this.keyLight.shadow.camera.near = 10;
       this.keyLight.shadow.camera.far = 520;
       const d = 160;
@@ -588,24 +592,40 @@ export class SunwingRenderer {
   private updateCamera(world: SimWorldState, dt: number): void {
     const p = world.player;
 
+    const isPortrait = this.camera.aspect < 0.85;
+
     if (world.gameState === "title") {
-      // Sweeping hero flyover: Pelican soars prominently in the right-center foreground against sunset & Stan Citadel
+      // Sweeping hero flyover: on desktop Pelican sits right-center opposite title; on portrait phones it soars high above the lower title block!
       const t = world.worldTimeSec;
       const fwd = forwardFromYawPitch(p.yaw, p.pitch);
       const rightX = Math.cos(p.yaw);
       const rightZ = -Math.sin(p.yaw);
       const sway = Math.sin(t * 0.45) * 2.2;
-      this._v1.set(
-        p.pos.x - fwd.x * 8.6 - rightX * (4.4 + sway * 0.4),
-        p.pos.y + 2.3 + Math.sin(t * 0.6) * 0.8,
-        p.pos.z - fwd.z * 8.6 - rightZ * (4.4 + sway * 0.4)
-      );
-      // Aim slightly left of the Pelican so it sits cleanly in the right two-thirds opposite the title lockup!
-      this._v2.set(
-        p.pos.x + fwd.x * 16 - rightX * 3.8,
-        p.pos.y + 0.6,
-        p.pos.z + fwd.z * 16 - rightZ * 3.8
-      );
+      if (isPortrait) {
+        this._v1.set(
+          p.pos.x - fwd.x * 11.2 - rightX * (1.8 + sway * 0.35),
+          p.pos.y + 1.4 + Math.sin(t * 0.6) * 0.6,
+          p.pos.z - fwd.z * 11.2 - rightZ * (1.8 + sway * 0.35)
+        );
+        // Aim slightly below the Pelican so it frames proudly in the upper-middle sky above the title & Play button
+        this._v2.set(
+          p.pos.x + fwd.x * 14,
+          p.pos.y - 3.6,
+          p.pos.z + fwd.z * 14
+        );
+      } else {
+        this._v1.set(
+          p.pos.x - fwd.x * 8.6 - rightX * (4.4 + sway * 0.4),
+          p.pos.y + 2.3 + Math.sin(t * 0.6) * 0.8,
+          p.pos.z - fwd.z * 8.6 - rightZ * (4.4 + sway * 0.4)
+        );
+        // Aim slightly left of the Pelican so it sits cleanly in the right two-thirds opposite the title lockup
+        this._v2.set(
+          p.pos.x + fwd.x * 16 - rightX * 3.8,
+          p.pos.y + 0.6,
+          p.pos.z + fwd.z * 16 - rightZ * 3.8
+        );
+      }
       if (!this.cameraInitialized) {
         this.camPos.copy(this._v1);
         this.camLook.copy(this._v2);
@@ -615,7 +635,7 @@ export class SunwingRenderer {
         this.camPos.lerp(this._v1, k);
         this.camLook.lerp(this._v2, k);
       }
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 52, Math.min(1, dt * 4));
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, isPortrait ? 60 : 52, Math.min(1, dt * 4));
       this.camera.updateProjectionMatrix();
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
@@ -632,10 +652,11 @@ export class SunwingRenderer {
     if (world.cameraMode === "cinema") {
       // Dramatic low-angle wing-hero cinema shot sweeping across the Pelican's silhouette
       const sweep = Math.sin(world.elapsedSec * 0.45) * 3.5;
+      const dist = isPortrait ? 13.8 : 11.5;
       this._v1.set(
-        p.pos.x - fwd.x * 11.5 + rightX * (6.2 + sweep),
+        p.pos.x - fwd.x * dist + rightX * (6.2 + sweep),
         p.pos.y - fwd.y * 5.0 + 2.4,
-        p.pos.z - fwd.z * 11.5 + rightZ * (6.2 + sweep)
+        p.pos.z - fwd.z * dist + rightZ * (6.2 + sweep)
       );
       this._v2.set(
         p.pos.x + fwd.x * 34,
@@ -645,10 +666,10 @@ export class SunwingRenderer {
     } else {
       // Crisp, exhilarating Chase Cam with slight elevation and generous forward horizon sightline
       const boostLag = p.surgeTimer > 0 ? 3.2 : 0;
-      const distBack = 14.5 + boostLag;
+      const distBack = (isPortrait ? 17.2 : 14.5) + boostLag;
       this._v1.set(
         p.pos.x - fwd.x * distBack,
-        Math.max(4.5, p.pos.y - fwd.y * distBack + 4.2),
+        Math.max(4.5, p.pos.y - fwd.y * distBack + (isPortrait ? 4.6 : 4.2)),
         p.pos.z - fwd.z * distBack
       );
       this._v2.set(
@@ -662,9 +683,10 @@ export class SunwingRenderer {
     this.camPos.lerp(this._v1, followAlpha);
     this.camLook.lerp(this._v2, 1 - Math.exp(-10.5 * dt));
 
-    // Speed-reactive FOV kick (60° cruise -> 76° dive-surge!)
+    // Speed-reactive FOV kick (wider base FOV on portrait phones so full wingspan & rings stay visible!)
     const speedNorm = clamp((p.speed - 26) / 34, 0, 1);
-    const desiredFov = (world.cameraMode === "cinema" ? 56 : 60) + speedNorm * 16 + (p.surgeTimer > 0 ? 4 : 0);
+    const baseFov = (world.cameraMode === "cinema" ? 56 : 60) + (isPortrait ? 8 : 0);
+    const desiredFov = baseFov + speedNorm * 16 + (p.surgeTimer > 0 ? 4 : 0);
     if (Math.abs(this.camera.fov - desiredFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, desiredFov, Math.min(1, dt * 6));
       this.camera.updateProjectionMatrix();
@@ -764,9 +786,10 @@ export class SunwingRenderer {
       sy = vh - sy;
     }
 
+    const isNarrow = vw <= 820;
     const marginX = Math.min(72, vw * 0.16);
-    const marginTop = 104;
-    const marginBottom = 92;
+    const marginTop = isNarrow ? 196 : 104;
+    const marginBottom = isNarrow ? 168 : 92;
     const offscreen =
       isBehind ||
       sx < marginX ||

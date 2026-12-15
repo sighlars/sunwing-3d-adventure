@@ -6,25 +6,27 @@ Soar across floating sky islands above a sunlit ocean. **Fly through 6 glowing g
 
 ## How to Play
 
-1. **Fly through 6 Gold Rings:** Follow the bright golden guide arrow on screen to weave through each ring.
-2. **Watch Out for Red Drones:** Click or press `F` when your crosshair locks on to shoot them down, or press `Q` to do a Dodge Roll.
+1. **Fly through 6 Gold Rings:** Weave across the sky islands and pass through all 6 glowing gold rings.
+2. **Watch Out for Red Drones:** Click or press `F` to shoot them down, or press `Q` to do a Dodge Roll.
 3. **Defeat the Giant T-Rex:** Once all 6 gold rings are cleared, the T-Rex's shield shatters—shoot the 3 glowing crystals orbiting it to win!
 
 Want to just relax and explore? Pick **Free Flight** from the title screen.
 
 ## Features
 
-- **Easy-to-Follow Sky Guidance:** Live on-screen waypoint marker and edge directional arrows always point to your next gold ring or boss crystal, paired with crosshair target lock-on and incoming dodge prompts.
+- **Distraction-Free Sky Flight:** Minimal, uncluttered HUD with sky map radar, health & boost gauges, and subtle target lock-on glow.
 - **Smooth Arcade Flight:** Dive downward and pull up for a speed burst, hold Boost to accelerate, and use Dodge Rolls to block incoming attacks.
 - **Dynamic Sky & Boss Battle:** Watch the world shift from Golden Hour to sunset and eclipse as you progress toward the final boss fight.
 - **Two Game Modes & Cameras:** Switch between the full adventure or **Free Flight**, and toggle between **Chase Camera** and **Cinematic Wing Camera** (`C`) at any time.
-- **Adaptive Audio & Clean HUD:** Dynamic soundtrack, flight sound effects, sky map, health & boost gauges, and responsive desktop/mobile layout.
+- **Mobile Ready & Auto-Rotate:** Smooth dual-thumb touch controls with automatic landscape rotation when playing on mobile devices.
+- **Adaptive Audio & Analytics:** Dynamic soundtrack, flight sound effects, and built-in Vercel Web Analytics.
 
 ## Controls
 
+### Desktop
 | Key / Input | Action |
 | :--- | :--- |
-| `W A S D` / `Arrow Keys` | Fly & Steer |
+| `Arrow Keys` *(or `W A S D`)* | Fly & Steer |
 | `Space` / `Shift` | Boost Speed |
 | `Left Click` / `F` | Shoot |
 | `Q` / `Right Click` | Dodge Roll |
@@ -32,6 +34,11 @@ Want to just relax and explore? Pick **Free Flight** from the title screen.
 | `M` | Mute / Unmute Audio |
 | `Esc` / `P` | Pause / Resume |
 | `R` | Restart Flight |
+
+### Mobile / Touch
+- **Auto-Landscape:** Automatically requests fullscreen landscape orientation on tap to play
+- **Left Thumbstick:** Smooth analog steering & pitch
+- **Right Buttons:** **SHOOT** (hold to fire), **BOOST** (hold for speed burst), **DODGE** (tap to dodge roll)
 
 ## Getting Started
 
@@ -61,4 +68,5 @@ npx tsx --test src/game/sim.test.ts  # Run flight simulation unit tests
 
 - **3D Engine:** Three.js (PBR lighting, custom sunset sky shader, instanced particles, GLB 3D models)
 - **Language & Build:** TypeScript, Vite
+- **Analytics:** `@vercel/analytics`
 - **Structure:** Pure deterministic simulation (`src/game/sim.ts`) decoupled from 3D rendering, audio, and HUD layers
