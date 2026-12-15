@@ -144,3 +144,46 @@ test("runs persist personal bests, fastest victory times, and accurate live rank
     db.close();
   }
 });
+
+test("recordRun auto-restores a player on a fresh DB when username is available, and blocks hijacking another device's name", () => {
+  const db = new SunwingDatabase(":memory:", false);
+  try {
+    // Simulate a fresh serverless DB instance receiving a run from Device A with its cached username
+    const recovered = db.recordRun(DEVICE_A, {
+      score: 2450,
+      mode: "quest",
+      outcome: "victory",
+      elapsedSec: 98.4,
+      relaysClaimed: 6,
+      coresDestroyed: 3,
+      maxCombo: 5,
+      enemiesDowned: 6,
+      username: "SkyAce99",
+    });
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.player?.username, "SkyAce99");
+    assert.equal(recovered.player?.bestScore, 2450);
+
+    // Device B tries to submit a run using Device A's username -> must be blocked!
+    const hijack = db.recordRun(DEVICE_B, {
+      score: 9999,
+      mode: "quest",
+      outcome: "victory",
+      elapsedSec: 50,
+      relaysClaimed: 6,
+      coresDestroyed: 3,
+      maxCombo: 9,
+      enemiesDowned: 12,
+      username: "skyace99",
+    });
+    assert.equal(hijack.ok, false);
+    assert.equal(hijack.code, "NO_PLAYER");
+
+    // Device A's score remains untouched
+    const me = db.getPlayerByDevice(DEVICE_A);
+    assert.equal(me?.bestScore, 2450);
+  } finally {
+    db.close();
+  }
+});
+

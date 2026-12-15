@@ -83,6 +83,7 @@ export interface RealtimeLeaderboardEvent {
 }
 
 const DEVICE_STORAGE_KEY = "sunwing_device_id_v1";
+const USERNAME_STORAGE_KEY = "sunwing_username_v1";
 
 const CALLSIGN_PREFIXES = [
   "Solar",
@@ -164,6 +165,28 @@ export class LeaderboardClient {
     this.deviceId = getOrCreateDeviceId();
   }
 
+  public getCachedUsername(): string | null {
+    try {
+      const raw = window.localStorage.getItem(USERNAME_STORAGE_KEY);
+      if (!raw) return null;
+      const trimmed = raw.trim();
+      return trimmed.length >= 2 && trimmed.length <= 18 ? trimmed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public setCachedUsername(username: string): void {
+    try {
+      const trimmed = username.trim();
+      if (trimmed.length >= 2 && trimmed.length <= 18) {
+        window.localStorage.setItem(USERNAME_STORAGE_KEY, trimmed);
+      }
+    } catch {
+      // Ignore restricted storage contexts
+    }
+  }
+
   private headers(withJson = false): Record<string, string> {
     const h: Record<string, string> = {
       "X-Device-Id": this.deviceId,
@@ -241,6 +264,9 @@ export class LeaderboardClient {
         body: JSON.stringify({ username }),
       });
       const data = (await res.json()) as ClaimResponse;
+      if (data.ok && data.player?.username) {
+        this.setCachedUsername(data.player.username);
+      }
       return data;
     } catch {
       return {
@@ -250,7 +276,8 @@ export class LeaderboardClient {
     }
   }
 
-  public async submitRun(summary: RunSummary): Promise<SubmitRunResponse> {
+  public async submitRun(summary: RunSummary, username?: string | null): Promise<SubmitRunResponse> {
+    const resolvedUsername = username?.trim() || this.getCachedUsername() || undefined;
     try {
       const res = await this.fetchWithTimeout("/api/runs", {
         method: "POST",
@@ -265,6 +292,7 @@ export class LeaderboardClient {
           coresDestroyed: summary.coresDestroyed,
           maxCombo: summary.maxCombo,
           enemiesDowned: summary.enemiesDowned,
+          username: resolvedUsername,
         }),
       });
       return (await res.json()) as SubmitRunResponse;

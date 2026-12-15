@@ -156,12 +156,22 @@ export class LeaderboardUiController {
       this.openLeaderboard(false);
     }
 
-    // Load synced device profile from SQLite
+    // Load synced device profile from SQLite; if serverless storage reset, silently restore cached username
     const me = await this.client.fetchMe();
     if (me) {
       this.applyPlayer(me);
     } else {
-      this.syncTitleCallsignUi();
+      const cached = this.client.getCachedUsername();
+      if (cached) {
+        const restored = await this.client.claimUsername(cached);
+        if (restored.ok && restored.player) {
+          this.applyPlayer(restored.player);
+        } else {
+          this.syncTitleCallsignUi();
+        }
+      } else {
+        this.syncTitleCallsignUi();
+      }
     }
 
     // Load initial leaderboard snapshot & subscribe to live WebSocket updates
@@ -236,7 +246,19 @@ export class LeaderboardUiController {
     this.pendingOutcomeSummary = summary;
     this.outcomeClaimStatus.textContent = "";
 
-    if (!this.player) {
+    let knownUsername = this.player?.username || this.client.getCachedUsername() || "";
+    if (!knownUsername) {
+      const inlineDraft = this.titleCallsignInput.value.trim();
+      if (inlineDraft.length >= 2) {
+        const claimed = await this.client.claimUsername(inlineDraft);
+        if (claimed.ok && claimed.player) {
+          this.applyPlayer(claimed.player);
+          knownUsername = claimed.player.username;
+        }
+      }
+    }
+
+    if (!knownUsername) {
       this.outcomeRankStrip.classList.add("is-visible");
       this.outcomeRankText.textContent = "Enter a username to post this score to the live leaderboard.";
       this.outcomeQuickClaim.classList.add("is-visible");
@@ -248,7 +270,17 @@ export class LeaderboardUiController {
     this.outcomeRankStrip.classList.add("is-visible");
     this.outcomeRankText.textContent = "Syncing flight score to leaderboard...";
 
-    const result = await this.client.submitRun(summary);
+    let result = await this.client.submitRun(summary, knownUsername);
+
+    // If serverless storage lost the player row mid-flight, transparently re-claim & retry once
+    if (!result.ok && result.code === "NO_PLAYER") {
+      const reclaimed = await this.client.claimUsername(knownUsername);
+      if (reclaimed.ok && reclaimed.player) {
+        this.applyPlayer(reclaimed.player);
+        result = await this.client.submitRun(summary, reclaimed.player.username);
+      }
+    }
+
     this.applyRunSubmitResult(result);
   }
 
@@ -587,6 +619,7 @@ export class LeaderboardUiController {
 
   private applyPlayer(player: PlayerProfile): void {
     this.player = player;
+    this.client.setCachedUsername(player.username);
     this.syncTitleCallsignUi();
     this.callbacks.onPlayerUpdated(player);
   }

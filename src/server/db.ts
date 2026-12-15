@@ -62,6 +62,7 @@ export interface SubmitRunPayload {
   coresDestroyed: number;
   maxCombo: number;
   enemiesDowned: number;
+  username?: string;
 }
 
 export interface SubmitRunResult {
@@ -621,7 +622,28 @@ export class SunwingDatabase {
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const playerRow = this.findPlayerByDeviceHash(deviceHash);
+      let playerRow = this.findPlayerByDeviceHash(deviceHash);
+      if (!playerRow && typeof payload.username === "string" && payload.username.trim().length > 0) {
+        const v = validateUsername(payload.username);
+        if (v.ok) {
+          const lower = v.normalized.toLowerCase();
+          const ownerRow = this.db
+            .prepare("SELECT id FROM players WHERE username_lower = ?")
+            .get(lower) as { id: number } | undefined;
+          if (!ownerRow) {
+            this.db
+              .prepare(
+                `
+                INSERT INTO players (device_hash, username, username_lower, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+              `
+              )
+              .run(deviceHash, v.normalized, lower, now, now);
+            playerRow = this.findPlayerByDeviceHash(deviceHash);
+          }
+        }
+      }
+
       if (!playerRow) {
         this.db.exec("ROLLBACK");
         return {
