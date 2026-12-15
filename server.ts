@@ -60,7 +60,20 @@ async function startServer(): Promise<void> {
   app.use(express.json({ limit: "16kb" }));
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: "/ws/leaderboard" });
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on("upgrade", (req, socket, head) => {
+    const pathname = new URL(req.url || "/", "http://localhost").pathname;
+    if (pathname === "/ws/leaderboard") {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit("connection", ws, req);
+      });
+      return;
+    }
+    if (IS_PROD) {
+      socket.destroy();
+    }
+  });
 
   const broadcastLeaderboard = (
     event: "run" | "rename",
@@ -176,6 +189,10 @@ async function startServer(): Promise<void> {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: {
+          server,
+        },
+        allowedHosts: true,
       },
       appType: "spa",
     });
