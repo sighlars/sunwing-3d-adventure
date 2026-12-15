@@ -1,6 +1,8 @@
 import {
   LeaderboardClient,
+  OFFLINE_ERROR_MESSAGE,
   generateFunCallsign,
+  isBrowserOffline,
   type LeaderboardEntry,
   type LeaderboardSnapshot,
   type LeaderboardSort,
@@ -12,7 +14,12 @@ import {
 import type { GameMode, RunSummary } from "../game/types";
 
 function isServiceErrorCode(code: string | undefined): code is ServiceErrorCode {
-  return code === "DB_NOT_CONFIGURED" || code === "DB_UNAVAILABLE" || code === "NETWORK_ERROR";
+  return (
+    code === "OFFLINE" ||
+    code === "DB_NOT_CONFIGURED" ||
+    code === "DB_UNAVAILABLE" ||
+    code === "NETWORK_ERROR"
+  );
 }
 
 export interface LeaderboardUiCallbacks {
@@ -43,7 +50,10 @@ export class LeaderboardUiController {
   };
   private isLeaderboardOpen = false;
   private isCallsignModalOpen = false;
+  private isOfflineModalOpen = false;
   private pendingStartMode: GameMode | null = null;
+  private pendingOfflineMode: GameMode | null = null;
+  private pendingOfflineDraft = "";
   private pendingOutcomeSummary: RunSummary | null = null;
   private lastFlashedPilot = "";
   private flashTimer: number | null = null;
@@ -74,6 +84,15 @@ export class LeaderboardUiController {
   private readonly callsignSuggestions: HTMLElement;
   private readonly btnCallsignSubmit: HTMLButtonElement;
   private readonly btnCallsignCancel: HTMLButtonElement;
+
+  // Offline / unreachable choice modal
+  private readonly offlinePlayModal: HTMLElement;
+  private readonly offlinePlayTitle: HTMLElement;
+  private readonly offlinePlayBody: HTMLElement;
+  private readonly offlinePlayStatus: HTMLElement;
+  private readonly btnOfflineProceed: HTMLButtonElement;
+  private readonly btnOfflineRetry: HTMLButtonElement;
+  private readonly btnOfflineCancel: HTMLButtonElement;
 
   // Leaderboard page
   private readonly btnLbBack: HTMLButtonElement;
@@ -125,6 +144,14 @@ export class LeaderboardUiController {
     this.btnCallsignSubmit = byId<HTMLButtonElement>("btn-callsign-submit");
     this.btnCallsignCancel = byId<HTMLButtonElement>("btn-callsign-cancel");
 
+    this.offlinePlayModal = byId("offline-play-modal");
+    this.offlinePlayTitle = byId("offline-play-title");
+    this.offlinePlayBody = byId("offline-play-body");
+    this.offlinePlayStatus = byId("offline-play-status");
+    this.btnOfflineProceed = byId<HTMLButtonElement>("btn-offline-proceed");
+    this.btnOfflineRetry = byId<HTMLButtonElement>("btn-offline-retry");
+    this.btnOfflineCancel = byId<HTMLButtonElement>("btn-offline-cancel");
+
     this.btnLbBack = byId<HTMLButtonElement>("btn-lb-back");
     this.btnLbPlay = byId<HTMLButtonElement>("btn-lb-play");
     this.lbMetaLine = byId("lb-meta-line");
@@ -154,7 +181,12 @@ export class LeaderboardUiController {
   }
 
   public isBlockingGameHotkeys(): boolean {
-    return this.isLeaderboardOpen || this.isCallsignModalOpen || document.activeElement instanceof HTMLInputElement;
+    return (
+      this.isLeaderboardOpen ||
+      this.isCallsignModalOpen ||
+      this.isOfflineModalOpen ||
+      document.activeElement instanceof HTMLInputElement
+    );
   }
 
   public async init(): Promise<void> {
@@ -232,21 +264,40 @@ export class LeaderboardUiController {
 
   /**
    * Called before launching a flight from Title Screen or Leaderboard:
-   * - If player already has a synced callsign -> starts immediately (zero friction!).
+   * - If offline (for Quest mode): never blocks — opens clear Offline Play choice modal explaining
+   *   that scores won't be saved or appear on the leaderboard, with Play Offline & Check Connection.
+   * - If player already has a synced callsign & online -> starts immediately (zero friction!).
    * - If player typed a callsign in the inline Title input -> claims it silently and launches!
-   * - If unclaimed & empty -> opens focused Callsign modal for Quest mode (Free Flight launches freely).
+   * - If claim fails due to offline/server/DB error -> opens Offline/Unranked choice modal so play is never blocked.
    */
   public async ensureCallsignAndLaunch(mode: GameMode): Promise<void> {
-    if (this.player) {
+    if (mode === "freeflight") {
       this.closeLeaderboard(true);
       this.callbacks.onStartFlight(mode);
       return;
     }
 
     const inlineDraft = this.titleCallsignInput.value.trim();
+
+    // Immediately offer optional offline play when disconnected — never block or hang!
+    if (isBrowserOffline()) {
+      this.boardErrorCode = "OFFLINE";
+      this.boardError = OFFLINE_ERROR_MESSAGE;
+      this.openOfflinePlayModal(mode, "OFFLINE", OFFLINE_ERROR_MESSAGE, inlineDraft);
+      return;
+    }
+
+    if (this.player) {
+      this.closeLeaderboard(true);
+      this.callbacks.onStartFlight(mode);
+      return;
+    }
+
     if (inlineDraft.length > 0) {
       const res = await this.client.claimUsername(inlineDraft);
       if (res.ok && res.player) {
+        this.boardError = null;
+        this.boardErrorCode = null;
         this.applyPlayer(res.player);
         this.closeLeaderboard(true);
         this.callbacks.onStartFlight(mode);
@@ -254,13 +305,8 @@ export class LeaderboardUiController {
       }
       if (isServiceErrorCode(res.code)) {
         this.boardErrorCode = res.code;
-        this.boardError = res.error || "Global leaderboard is currently unavailable.";
-        this.renderServiceErrorWithPlayAction(
-          this.titleCallsignStatus,
-          this.titleCallsignSuggestions,
-          this.boardError,
-          mode
-        );
+        this.boardError = res.error || "Can't connect to the leaderboard server right now.";
+        this.openOfflinePlayModal(mode, res.code, this.boardError, inlineDraft);
         return;
       }
       this.renderStatus(
@@ -271,16 +317,20 @@ export class LeaderboardUiController {
         res.suggestions,
         (picked) => {
           this.titleCallsignInput.value = picked;
-          this.scheduleAvailabilityCheck(picked, this.titleCallsignStatus, this.titleCallsignSuggestions, this.titleCallsignInput);
+          this.scheduleAvailabilityCheck(
+            picked,
+            this.titleCallsignStatus,
+            this.titleCallsignSuggestions,
+            this.titleCallsignInput
+          );
         }
       );
       this.titleCallsignInput.focus();
       return;
     }
 
-    if (mode === "freeflight") {
-      this.closeLeaderboard(true);
-      this.callbacks.onStartFlight(mode);
+    if (this.boardError && this.boardErrorCode) {
+      this.openOfflinePlayModal(mode, this.boardErrorCode, this.boardError, "");
       return;
     }
 
@@ -410,7 +460,75 @@ export class LeaderboardUiController {
     this.callsignModal.classList.remove("is-open");
   }
 
+  public openOfflinePlayModal(
+    mode: GameMode,
+    code: ServiceErrorCode,
+    detail: string,
+    draftUsername = ""
+  ): void {
+    this.closeCallsignModal();
+    this.pendingOfflineMode = mode;
+    this.pendingOfflineDraft = draftUsername;
+    this.isOfflineModalOpen = true;
+    this.offlinePlayStatus.textContent = "";
+    this.offlinePlayStatus.className = "callsign-status";
+
+    if (code === "OFFLINE") {
+      this.offlinePlayTitle.textContent = "You're Offline";
+      this.offlinePlayBody.textContent =
+        "You're currently offline. Check your connection if you want your score saved to the global leaderboard, or continue playing offline — your game won't be saved or appear on the leaderboard.";
+      this.btnOfflineProceed.textContent = "Play Offline";
+    } else if (code === "DB_NOT_CONFIGURED") {
+      this.offlinePlayTitle.textContent = "Leaderboard Not Connected";
+      this.offlinePlayBody.textContent = `${detail} You can still play right now, though your game won't be saved or appear on the global leaderboard.`;
+      this.btnOfflineProceed.textContent = "Play Unranked";
+    } else {
+      this.offlinePlayTitle.textContent = "Leaderboard Unreachable";
+      this.offlinePlayBody.textContent = `${detail} Check your connection to save your score, or continue playing — your game won't be saved or appear on the global leaderboard.`;
+      this.btnOfflineProceed.textContent = "Play Unranked";
+    }
+
+    this.offlinePlayModal.classList.add("is-open");
+  }
+
+  public closeOfflinePlayModal(): void {
+    this.isOfflineModalOpen = false;
+    this.pendingOfflineMode = null;
+    this.pendingOfflineDraft = "";
+    this.offlinePlayModal.classList.remove("is-open");
+  }
+
+  private async syncProfileAndBoardsOnReconnect(): Promise<void> {
+    const meRes = await this.client.fetchMeResult();
+    if (meRes.ok) {
+      if (meRes.player) {
+        this.applyPlayer(meRes.player);
+      } else {
+        const cached = this.client.getCachedUsername();
+        if (cached) {
+          const restored = await this.client.claimUsername(cached);
+          if (restored.ok && restored.player) {
+            this.applyPlayer(restored.player);
+          }
+        }
+      }
+    }
+    await this.refreshActiveBoard();
+  }
+
   private wireEvents(): void {
+    window.addEventListener("offline", () => {
+      this.boards.score = null;
+      this.boards.speed = null;
+      this.boardErrorCode = "OFFLINE";
+      this.boardError = OFFLINE_ERROR_MESSAGE;
+      this.renderLeaderboard();
+    });
+
+    window.addEventListener("online", () => {
+      void this.syncProfileAndBoardsOnReconnect();
+    });
+
     window.addEventListener("popstate", () => {
       const isLb = window.location.pathname.replace(/\/+$/, "") === "/leaderboard";
       if (isLb) {
@@ -422,7 +540,10 @@ export class LeaderboardUiController {
 
     window.addEventListener("keydown", (ev) => {
       if (ev.code === "Escape") {
-        if (this.isCallsignModalOpen) {
+        if (this.isOfflineModalOpen) {
+          ev.preventDefault();
+          this.closeOfflinePlayModal();
+        } else if (this.isCallsignModalOpen) {
           ev.preventDefault();
           this.closeCallsignModal();
         } else if (this.isLeaderboardOpen) {
@@ -430,6 +551,103 @@ export class LeaderboardUiController {
           this.closeLeaderboard(true);
         }
       }
+    });
+
+    this.btnOfflineProceed.addEventListener("click", () => {
+      const mode = this.pendingOfflineMode ?? "quest";
+      this.closeOfflinePlayModal();
+      this.closeLeaderboard(true);
+      this.callbacks.onStartFlight(mode);
+    });
+
+    this.btnOfflineCancel.addEventListener("click", () => {
+      this.closeOfflinePlayModal();
+    });
+
+    this.offlinePlayModal.addEventListener("click", (ev) => {
+      if (ev.target === this.offlinePlayModal) {
+        this.closeOfflinePlayModal();
+      }
+    });
+
+    this.btnOfflineRetry.addEventListener("click", async () => {
+      const mode = this.pendingOfflineMode ?? "quest";
+      const draft = this.pendingOfflineDraft || this.titleCallsignInput.value.trim();
+
+      if (isBrowserOffline()) {
+        this.offlinePlayStatus.textContent = "Still offline — check Wi-Fi or mobile data, or tap Play Offline.";
+        this.offlinePlayStatus.className = "callsign-status is-error";
+        return;
+      }
+
+      this.btnOfflineRetry.disabled = true;
+      this.offlinePlayStatus.textContent = "Checking connection...";
+      this.offlinePlayStatus.className = "callsign-status";
+
+      const meRes = await this.client.fetchMeResult();
+      if (!meRes.ok) {
+        this.btnOfflineRetry.disabled = false;
+        this.boardErrorCode = meRes.code;
+        this.boardError = meRes.error;
+        this.offlinePlayStatus.textContent = meRes.error;
+        this.offlinePlayStatus.className = "callsign-status is-error";
+        this.renderLeaderboard();
+        return;
+      }
+
+      this.boardError = null;
+      this.boardErrorCode = null;
+      if (meRes.player) {
+        this.applyPlayer(meRes.player);
+        this.btnOfflineRetry.disabled = false;
+        this.closeOfflinePlayModal();
+        void this.refreshActiveBoard();
+        this.closeLeaderboard(true);
+        this.callbacks.onStartFlight(mode);
+        return;
+      }
+
+      if (draft.length >= 2) {
+        const claimRes = await this.client.claimUsername(draft);
+        this.btnOfflineRetry.disabled = false;
+        if (claimRes.ok && claimRes.player) {
+          this.applyPlayer(claimRes.player);
+          this.closeOfflinePlayModal();
+          void this.refreshActiveBoard();
+          this.closeLeaderboard(true);
+          this.callbacks.onStartFlight(mode);
+          return;
+        }
+        this.offlinePlayStatus.textContent = claimRes.error || "Connected! Pick another username.";
+        this.offlinePlayStatus.className = "callsign-status is-error";
+        if (!isServiceErrorCode(claimRes.code)) {
+          this.closeOfflinePlayModal();
+          this.openCallsignModal(mode);
+          this.callsignInput.value = draft;
+          this.renderStatus(
+            this.callsignStatus,
+            this.callsignSuggestions,
+            claimRes.error || "Pick another username.",
+            true,
+            claimRes.suggestions,
+            (picked) => {
+              this.callsignInput.value = picked;
+              this.scheduleAvailabilityCheck(
+                picked,
+                this.callsignStatus,
+                this.callsignSuggestions,
+                this.callsignInput
+              );
+            }
+          );
+        }
+        return;
+      }
+
+      this.btnOfflineRetry.disabled = false;
+      this.closeOfflinePlayModal();
+      void this.refreshActiveBoard();
+      this.openCallsignModal(mode);
     });
 
     this.btnOpenLeaderboard.addEventListener("click", (e) => {
@@ -512,14 +730,9 @@ export class LeaderboardUiController {
       if (!res.ok || !res.player) {
         if (isServiceErrorCode(res.code)) {
           this.boardErrorCode = res.code;
-          this.boardError = res.error || "Global leaderboard is currently unavailable.";
+          this.boardError = res.error || "Can't connect to the leaderboard server right now.";
           if (this.pendingStartMode) {
-            this.renderServiceErrorWithPlayAction(
-              this.callsignStatus,
-              this.callsignSuggestions,
-              this.boardError,
-              this.pendingStartMode
-            );
+            this.openOfflinePlayModal(this.pendingStartMode, res.code, this.boardError, draft);
             return;
           }
         }
@@ -652,12 +865,31 @@ export class LeaderboardUiController {
     }
 
     this.checkDebounceTimer = window.setTimeout(async () => {
+      if (isBrowserOffline()) {
+        this.renderServiceErrorWithPlayAction(
+          statusEl,
+          suggestionsEl,
+          "You're offline — press Play to fly offline (your score won't be saved) or check your connection.",
+          "quest"
+        );
+        return;
+      }
+
       const res = await this.client.checkUsername(trimmed);
       if (inputEl.value.trim() !== trimmed) return;
 
       if (res.ok && res.available) {
         const msg = res.ownedBySelf ? "Your current username" : "Available";
         this.renderStatus(statusEl, suggestionsEl, msg, false);
+      } else if (isServiceErrorCode(res.code)) {
+        this.boardErrorCode = res.code;
+        this.boardError = res.error || "Can't connect to the leaderboard server right now.";
+        this.renderServiceErrorWithPlayAction(
+          statusEl,
+          suggestionsEl,
+          this.boardError,
+          "quest"
+        );
       } else {
         this.renderStatus(
           statusEl,
@@ -829,10 +1061,13 @@ export class LeaderboardUiController {
 
   private updateLeaderboardMeta(): void {
     if (this.boardError) {
-      this.lbMetaLine.textContent =
-        this.boardErrorCode === "DB_NOT_CONFIGURED"
-          ? "Database Not Connected"
-          : "Leaderboard Unavailable";
+      if (this.boardErrorCode === "OFFLINE") {
+        this.lbMetaLine.textContent = "Offline";
+      } else if (this.boardErrorCode === "DB_NOT_CONFIGURED") {
+        this.lbMetaLine.textContent = "Database Not Connected";
+      } else {
+        this.lbMetaLine.textContent = "Leaderboard Unavailable";
+      }
       this.lbMetaLine.classList.add("is-error");
       return;
     }
@@ -900,26 +1135,44 @@ export class LeaderboardUiController {
 
       const title = document.createElement("div");
       title.className = "lb-error-title";
-      title.textContent =
-        this.boardErrorCode === "DB_NOT_CONFIGURED"
-          ? "Global Leaderboard Not Connected"
-          : "Leaderboard Temporarily Unavailable";
+      if (this.boardErrorCode === "OFFLINE") {
+        title.textContent = "You're Offline";
+      } else if (this.boardErrorCode === "DB_NOT_CONFIGURED") {
+        title.textContent = "Global Leaderboard Not Connected";
+      } else {
+        title.textContent = "Leaderboard Temporarily Unavailable";
+      }
 
       const detail = document.createElement("p");
       detail.className = "lb-error-detail";
       detail.textContent = this.boardError;
 
+      const actions = document.createElement("div");
+      actions.className = "lb-error-actions";
+
       const retryBtn = document.createElement("button");
       retryBtn.type = "button";
       retryBtn.className = "lb-retry-btn";
-      retryBtn.textContent = "Retry Connection";
+      retryBtn.textContent =
+        this.boardErrorCode === "OFFLINE" ? "Check Connection" : "Retry Connection";
       retryBtn.addEventListener("click", () => {
         retryBtn.disabled = true;
         retryBtn.textContent = "Checking...";
-        void this.refreshActiveBoard();
+        void this.syncProfileAndBoardsOnReconnect();
       });
 
-      this.lbEmptyState.append(title, detail, retryBtn);
+      const playOfflineBtn = document.createElement("button");
+      playOfflineBtn.type = "button";
+      playOfflineBtn.className = "lb-retry-btn lb-retry-btn-muted";
+      playOfflineBtn.textContent =
+        this.boardErrorCode === "OFFLINE" ? "Play Offline" : "Play Unranked";
+      playOfflineBtn.addEventListener("click", () => {
+        this.closeLeaderboard(true);
+        this.callbacks.onStartFlight("quest");
+      });
+
+      actions.append(retryBtn, playOfflineBtn);
+      this.lbEmptyState.append(title, detail, actions);
       return;
     }
 

@@ -149,21 +149,6 @@ export default defineConfig({
               },
             },
           },
-          {
-            urlPattern: /\/api\/leaderboard/i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'sunwing-leaderboard-cache',
-              networkTimeoutSeconds: 4,
-              expiration: {
-                maxEntries: 6,
-                maxAgeSeconds: 60 * 60 * 24,
-              },
-              cacheableResponse: {
-                statuses: [0, 200],
-              },
-            },
-          },
         ],
       },
       devOptions: {

@@ -174,6 +174,24 @@ function isUniqueConstraintError(err: unknown): boolean {
 
 function toUnavailableError(err: unknown): DatabaseUnavailableError {
   if (err instanceof DatabaseUnavailableError) return err;
+  const raw = err instanceof Error ? `${err.name} ${err.message}` : String(err ?? "");
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("401") ||
+    lower.includes("403") ||
+    lower.includes("unauthorized") ||
+    lower.includes("forbidden") ||
+    lower.includes("jwt")
+  ) {
+    return new DatabaseUnavailableError(
+      "Global leaderboard database rejected authentication. Verify TURSO_AUTH_TOKEN in your deployment settings."
+    );
+  }
+  if (lower.includes("abort") || lower.includes("timeout") || lower.includes("timed out")) {
+    return new DatabaseUnavailableError(
+      "Global leaderboard database timed out. Please try again in a moment."
+    );
+  }
   return new DatabaseUnavailableError(
     "Global leaderboard database is temporarily unreachable. Please try again in a moment."
   );

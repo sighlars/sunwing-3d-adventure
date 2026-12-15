@@ -49,13 +49,34 @@ body {
   font-feature-settings: "tnum" 1;
 }
 
+/* Universal Viewport Stage (auto-rotates mobile portrait phones into crisp landscape across all screens) */
+.app-viewport {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+body.is-mobile-rotated .app-viewport {
+  top: 0;
+  left: 0;
+  right: auto;
+  bottom: auto;
+  width: 100vh;
+  width: 100dvh;
+  height: 100vw;
+  height: 100dvw;
+  transform: rotate(90deg) translateY(-100%);
+  transform-origin: top left;
+}
+
 /* Full-Bleed 3D Stage (matching golden-hour sunset backdrop paints instantly before WebGL mounts) */
 .sunwing-stage {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
-  height: 100dvh;
+  width: 100%;
+  height: 100%;
   z-index: 1;
   background: linear-gradient(
     180deg,
@@ -133,7 +154,7 @@ body:not([data-state="title"]) .title-overlay {
 }
 
 .title-emblem-svg {
-  width: min(390px, 78vw);
+  width: min(390px, 78%);
   height: auto;
   display: block;
   margin-bottom: 18px;
@@ -222,6 +243,15 @@ body:not([data-state="title"]) .title-overlay {
   color: var(--sw-gold-bright);
   letter-spacing: 0.04em;
   text-shadow: 0 2px 8px rgba(0, 0, 0, 0.75);
+}
+
+.title-bottom-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  pointer-events: none;
 }
 
 .title-controls-hint {
@@ -667,8 +697,15 @@ body[data-state="gameover"] #outcome-modal,
   z-index: 85;
 }
 
+.offline-modal-scrim {
+  z-index: 72;
+}
+
 .modal-card {
-  width: min(516px, calc(100vw - 32px));
+  width: min(516px, calc(100% - 32px));
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  touch-action: pan-y;
   background-color: var(--sw-obsidian-deep);
   border: 1px solid var(--sw-border);
   border-radius: 8px;
@@ -677,6 +714,10 @@ body[data-state="gameover"] #outcome-modal,
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.offline-play-card {
+  width: min(492px, calc(100% - 32px));
 }
 
 .modal-header {
@@ -697,6 +738,10 @@ body[data-state="gameover"] #outcome-modal,
 
 .modal-title.is-defeat {
   color: #f87171;
+}
+
+.modal-title.is-warning {
+  color: var(--sw-gold-bright);
 }
 
 .modal-subtitle {
@@ -991,9 +1036,9 @@ body:not([data-state="playing"]) .mobile-touch-controls {
   }
 }
 
-/* Portrait Phone Stack Adjustments */
-@media (max-width: 640px) and (orientation: portrait) {
-  .title-overlay {
+/* Portrait Tablet Stack Adjustments (phones auto-rotate to landscape via body.is-mobile-rotated) */
+@media (max-width: 768px) and (orientation: portrait) {
+  body:not(.is-mobile-rotated) .title-overlay {
     padding: max(20px, env(safe-area-inset-top, 20px)) 20px max(22px, env(safe-area-inset-bottom, 22px));
     background: linear-gradient(
       180deg,
@@ -1004,64 +1049,97 @@ body:not([data-state="playing"]) .mobile-touch-controls {
     );
   }
 
-  .title-hero-column {
+  body:not(.is-mobile-rotated) .title-hero-column {
     margin-top: auto;
     margin-bottom: 18px;
   }
 
-  .title-emblem-svg {
-    width: min(310px, 76vw);
+  body:not(.is-mobile-rotated) .title-emblem-svg {
+    width: min(310px, 76%);
     margin-bottom: 12px;
   }
 
-  .title-subtitle {
+  body:not(.is-mobile-rotated) .title-subtitle {
     font-size: 14.5px;
     margin-bottom: 20px;
   }
 
-  .hud-top-right {
+  body:not(.is-mobile-rotated) .hud-top-right {
     flex-direction: column;
     align-items: flex-end;
   }
 
-  .hud-top-center {
+  body:not(.is-mobile-rotated) .hud-top-center {
     top: calc(max(12px, env(safe-area-inset-top, 12px)) + 98px);
     padding: 6px 12px;
     min-width: 186px;
   }
 
-  .cinema-callout {
+  body:not(.is-mobile-rotated) .cinema-callout {
     top: calc(max(12px, env(safe-area-inset-top, 12px)) + 170px);
-    width: calc(100vw - 32px);
+    width: calc(100% - 32px);
   }
 
-  .cinema-callout-title {
+  body:not(.is-mobile-rotated) .cinema-callout-title {
     font-size: 20px;
   }
 }
 
-/* Landscape Phone Layout (auto-rotated mobile phones e.g. 844x390) */
-@media (max-height: 500px) and (orientation: landscape) {
+/* Landscape Phone Layout (physically rotated phones e.g. 844x390 & CSS auto-rotated portrait phones) */
+@media (max-height: 520px) and (orientation: landscape) {
   .title-overlay {
-    padding: 16px max(24px, env(safe-area-inset-left, 24px));
+    padding: 12px max(22px, env(safe-area-inset-left, 22px));
+  }
+
+  .title-top-actions {
+    gap: 8px;
+  }
+
+  .title-callsign-btn,
+  .title-install-btn {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 11px;
+    font-size: 14px;
+  }
+
+  .title-callsign-kicker {
+    display: none;
+  }
+
+  .title-callsign-name {
+    font-size: 15px;
+    max-width: 118px;
+  }
+
+  .title-icon-btn {
+    width: 36px;
+    height: 36px;
   }
 
   .title-emblem-svg {
-    width: 240px;
-    margin-bottom: 8px;
+    width: 215px;
+    margin-bottom: 6px;
   }
 
   .title-subtitle {
-    font-size: 13.5px;
-    margin-bottom: 14px;
-    max-width: 40ch;
+    font-size: 13px;
+    line-height: 1.4;
+    margin-bottom: 10px;
+    max-width: 42ch;
+  }
+
+  .title-best-line {
+    margin-top: 8px;
+    font-size: 12px;
   }
 
   .btn-primary,
-  .btn-secondary {
-    min-height: 42px;
-    padding: 9px 22px;
-    font-size: 17px;
+  .btn-secondary,
+  .btn-leaderboard-cta {
+    min-height: 38px;
+    padding: 7px 20px;
+    font-size: 16px;
   }
 
   .hud-top-center {
@@ -1071,7 +1149,7 @@ body:not([data-state="playing"]) .mobile-touch-controls {
   }
 
   .cinema-callout {
-    top: 84px;
+    top: 82px;
   }
 
   .cinema-callout-title {
@@ -1081,45 +1159,302 @@ body:not([data-state="playing"]) .mobile-touch-controls {
   .touch-stick-zone {
     left: max(18px, env(safe-area-inset-left, 18px));
     bottom: max(14px, env(safe-area-inset-bottom, 14px));
-    width: 108px;
-    height: 108px;
+    width: 104px;
+    height: 104px;
   }
 
   .touch-action-cluster {
     right: max(18px, env(safe-area-inset-right, 18px));
     bottom: max(14px, env(safe-area-inset-bottom, 14px));
-    width: 126px;
-    height: 126px;
+    width: 122px;
+    height: 122px;
   }
 
   .touch-btn-shoot {
-    width: 64px;
-    height: 64px;
+    width: 62px;
+    height: 62px;
   }
 
   .touch-btn-boost {
-    width: 52px;
-    height: 52px;
-  }
-
-  .touch-btn-dodge {
     width: 50px;
     height: 50px;
   }
 
+  .touch-btn-dodge {
+    width: 48px;
+    height: 48px;
+  }
+
   .radar-frame {
-    width: 64px;
-    height: 64px;
+    width: 62px;
+    height: 62px;
   }
 
   .radar-canvas {
-    width: 60px;
-    height: 60px;
+    width: 58px;
+    height: 58px;
   }
 
   .hud-bottom-right {
-    bottom: calc(max(14px, env(safe-area-inset-bottom, 14px)) + 132px);
+    bottom: calc(max(14px, env(safe-area-inset-bottom, 14px)) + 128px);
   }
+
+  .modal-scrim {
+    padding: 12px;
+  }
+
+  .modal-card {
+    padding: 16px 20px 14px;
+    gap: 12px;
+  }
+
+  .modal-title {
+    font-size: 26px;
+  }
+
+  .modal-subtitle {
+    font-size: 13px;
+  }
+
+  .modal-stats-grid {
+    padding: 10px 0;
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .modal-stat-val {
+    font-size: 22px;
+  }
+
+  .pwa-ios-steps {
+    margin-bottom: 6px;
+    gap: 6px;
+    font-size: 13px;
+  }
+
+  .title-controls-hint {
+    font-size: 12px;
+  }
+}
+
+/* Identical Landscape Phone Layout when CSS auto-rotates portrait phones (iOS & Android) */
+body.is-mobile-rotated .mobile-touch-controls {
+  display: block;
+}
+
+body.is-mobile-rotated .controls-desktop {
+  display: none;
+}
+
+body.is-mobile-rotated .controls-touch {
+  display: inline;
+}
+
+body.is-mobile-rotated .title-overlay {
+  padding: 12px 22px;
+}
+
+body.is-mobile-rotated .title-top-actions {
+  gap: 8px;
+}
+
+body.is-mobile-rotated .title-callsign-btn,
+body.is-mobile-rotated .title-install-btn {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 11px;
+  font-size: 14px;
+}
+
+body.is-mobile-rotated .title-callsign-kicker {
+  display: none;
+}
+
+body.is-mobile-rotated .title-callsign-name {
+  font-size: 15px;
+  max-width: 118px;
+}
+
+body.is-mobile-rotated .title-icon-btn {
+  width: 36px;
+  height: 36px;
+}
+
+body.is-mobile-rotated .title-emblem-svg {
+  width: 210px;
+  margin-bottom: 6px;
+}
+
+body.is-mobile-rotated .title-subtitle {
+  font-size: 13px;
+  line-height: 1.38;
+  margin-bottom: 10px;
+  max-width: 42ch;
+}
+
+body.is-mobile-rotated .title-callsign-row {
+  margin-bottom: 10px;
+  max-width: 290px;
+}
+
+body.is-mobile-rotated .callsign-input {
+  min-height: 36px;
+  font-size: 13.5px;
+  padding: 6px 10px;
+}
+
+body.is-mobile-rotated .callsign-dice-btn {
+  width: 36px;
+  height: 36px;
+}
+
+body.is-mobile-rotated .title-best-line {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+body.is-mobile-rotated .btn-primary,
+body.is-mobile-rotated .btn-secondary,
+body.is-mobile-rotated .btn-leaderboard-cta {
+  min-height: 38px;
+  padding: 7px 20px;
+  font-size: 16px;
+}
+
+body.is-mobile-rotated .title-controls-hint {
+  font-size: 12px;
+}
+
+body.is-mobile-rotated .hud-top-left {
+  top: 12px;
+  left: 14px;
+  min-width: 146px;
+  padding: 7px 10px;
+  gap: 6px;
+}
+
+body.is-mobile-rotated .feather-socket {
+  width: 17px;
+  height: 17px;
+}
+
+body.is-mobile-rotated .hud-top-center {
+  top: 10px;
+  padding: 6px 14px;
+  min-width: 184px;
+}
+
+body.is-mobile-rotated .hud-top-right {
+  top: 12px;
+  right: 14px;
+  gap: 6px;
+}
+
+body.is-mobile-rotated .hud-icon-btn {
+  width: 36px;
+  height: 36px;
+}
+
+body.is-mobile-rotated .score-block {
+  padding: 6px 10px;
+  min-width: 96px;
+}
+
+body.is-mobile-rotated .score-hero-num {
+  font-size: 24px;
+}
+
+body.is-mobile-rotated .hud-bottom-left {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 14px;
+}
+
+body.is-mobile-rotated .radar-frame {
+  width: 62px;
+  height: 62px;
+}
+
+body.is-mobile-rotated .radar-canvas {
+  width: 58px;
+  height: 58px;
+}
+
+body.is-mobile-rotated .telemetry-panel {
+  display: none;
+}
+
+body.is-mobile-rotated .hud-bottom-right {
+  right: 16px;
+  bottom: 142px;
+}
+
+body.is-mobile-rotated .touch-stick-zone {
+  left: 18px;
+  bottom: 14px;
+  width: 104px;
+  height: 104px;
+}
+
+body.is-mobile-rotated .touch-action-cluster {
+  right: 18px;
+  bottom: 14px;
+  width: 122px;
+  height: 122px;
+}
+
+body.is-mobile-rotated .touch-btn-shoot {
+  width: 62px;
+  height: 62px;
+}
+
+body.is-mobile-rotated .touch-btn-boost {
+  width: 50px;
+  height: 50px;
+}
+
+body.is-mobile-rotated .touch-btn-dodge {
+  width: 48px;
+  height: 48px;
+}
+
+body.is-mobile-rotated .cinema-callout {
+  top: 82px;
+}
+
+body.is-mobile-rotated .cinema-callout-title {
+  font-size: 22px;
+}
+
+body.is-mobile-rotated .modal-scrim {
+  padding: 12px;
+}
+
+body.is-mobile-rotated .modal-card {
+  padding: 16px 20px 14px;
+  gap: 12px;
+}
+
+body.is-mobile-rotated .modal-title {
+  font-size: 26px;
+}
+
+body.is-mobile-rotated .modal-subtitle {
+  font-size: 13px;
+}
+
+body.is-mobile-rotated .modal-stats-grid {
+  padding: 10px 0;
+  grid-template-columns: repeat(3, 1fr);
+}
+
+body.is-mobile-rotated .modal-stat-val {
+  font-size: 22px;
+}
+
+body.is-mobile-rotated .pwa-ios-steps {
+  margin-bottom: 6px;
+  gap: 6px;
+  font-size: 13px;
 }
 
 /* ==========================================================================
@@ -1352,7 +1687,7 @@ body:not([data-state="playing"]) .mobile-touch-controls {
 }
 
 .callsign-card {
-  width: min(460px, calc(100vw - 32px));
+  width: min(460px, calc(100% - 32px));
 }
 
 .callsign-modal-field {
@@ -1936,6 +2271,13 @@ body[data-view="leaderboard"] #pause-modal {
   margin-bottom: 16px;
 }
 
+.lb-error-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 .lb-retry-btn {
   appearance: none;
   display: inline-flex;
@@ -1960,6 +2302,17 @@ body[data-view="leaderboard"] #pause-modal {
   background-color: rgba(236, 192, 84, 0.24);
   border-color: var(--sw-gold-bright);
   transform: translateY(-1px);
+}
+
+.lb-retry-btn-muted {
+  border-color: rgba(251, 246, 235, 0.3);
+  background-color: rgba(14, 19, 32, 0.72);
+  color: var(--sw-ink);
+}
+
+.lb-retry-btn-muted:hover {
+  border-color: var(--sw-gold);
+  background-color: rgba(24, 31, 48, 0.9);
 }
 
 .lb-meta-line.is-error {
@@ -2023,9 +2376,9 @@ body[data-view="leaderboard"] #pause-modal {
   text-decoration-color: var(--sw-gold-bright);
 }
 
-/* Mobile Portrait Leaderboard Refinements */
-@media (max-width: 720px) {
-  .leaderboard-page {
+/* Portrait Tablet Leaderboard Refinements (phones auto-rotate into landscape) */
+@media (max-width: 768px) and (orientation: portrait) {
+  body:not(.is-mobile-rotated) .leaderboard-page {
     background: linear-gradient(
       180deg,
       rgba(7, 10, 19, 0.9) 0%,
@@ -2035,74 +2388,75 @@ body[data-view="leaderboard"] #pause-modal {
     padding: max(16px, env(safe-area-inset-top, 16px)) 18px max(18px, env(safe-area-inset-bottom, 18px));
   }
 
-  .leaderboard-stage-col {
+  body:not(.is-mobile-rotated) .leaderboard-stage-col {
     gap: 14px;
   }
 
-  .lb-title {
+  body:not(.is-mobile-rotated) .lb-title {
     font-size: 38px;
   }
 
-  .lb-champion-banner {
+  body:not(.is-mobile-rotated) .lb-champion-banner {
     padding: 14px 16px;
     gap: 12px;
   }
 
-  .champ-left {
+  body:not(.is-mobile-rotated) .champ-left {
     gap: 12px;
   }
 
-  .champ-rank-col {
+  body:not(.is-mobile-rotated) .champ-rank-col {
     width: 36px;
   }
 
-  .champ-rank-num {
+  body:not(.is-mobile-rotated) .champ-rank-num {
     font-size: 26px;
   }
 
-  .champ-name {
+  body:not(.is-mobile-rotated) .champ-name {
     font-size: 24px;
   }
 
-  .champ-score {
+  body:not(.is-mobile-rotated) .champ-score {
     font-size: 32px;
   }
 
-  .lb-strip {
+  body:not(.is-mobile-rotated) .lb-strip {
     padding: 11px 14px 12px;
     gap: 12px;
   }
 
-  .strip-rank {
+  body:not(.is-mobile-rotated) .strip-rank {
     width: 30px;
     font-size: 22px;
   }
 
-  .strip-name {
+  body:not(.is-mobile-rotated) .strip-name {
     font-size: 19px;
   }
 
-  .strip-score {
+  body:not(.is-mobile-rotated) .strip-score {
     font-size: 24px;
   }
 
-  .title-callsign-kicker {
+  body:not(.is-mobile-rotated) .title-callsign-kicker {
     display: none;
   }
 
-  .title-callsign-name {
+  body:not(.is-mobile-rotated) .title-callsign-name {
     max-width: 112px;
     font-size: 15px;
   }
 }
 
-@media (max-height: 500px) and (orientation: landscape) {
+/* Landscape Phone Leaderboard (physically landscape + CSS auto-rotated portrait phones) */
+@media (max-height: 520px) and (orientation: landscape) {
   .leaderboard-page {
-    padding: 8px max(22px, env(safe-area-inset-left, 22px));
+    padding: 10px max(22px, env(safe-area-inset-left, 22px));
   }
 
   .leaderboard-stage-col {
-    width: min(520px, 68vw);
+    width: min(520px, 68%);
     gap: 8px;
   }
 
@@ -2171,8 +2525,32 @@ body[data-view="leaderboard"] #pause-modal {
     font-size: 22px;
   }
 
+  .lb-empty-state.is-error {
+    padding: 14px 16px;
+    margin-top: 4px;
+  }
+
+  .lb-error-title {
+    font-size: 18px;
+  }
+
+  .lb-error-detail {
+    font-size: 13px;
+    margin-bottom: 10px;
+  }
+
+  .lb-retry-btn {
+    min-height: 34px;
+    padding: 6px 14px;
+    font-size: 13.5px;
+  }
+
   .lb-self-strip {
     padding-top: 6px;
+  }
+
+  .lb-self-name {
+    font-size: 18px;
   }
 
   .title-callsign-row {
@@ -2181,19 +2559,121 @@ body[data-view="leaderboard"] #pause-modal {
   }
 
   .callsign-input {
-    min-height: 38px;
+    min-height: 36px;
     font-size: 13.5px;
-    padding: 7px 10px;
+    padding: 6px 10px;
   }
 
   .callsign-dice-btn {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
   }
 }
 
+body.is-mobile-rotated .leaderboard-page {
+  padding: 10px 22px;
+}
+
+body.is-mobile-rotated .leaderboard-stage-col {
+  width: min(520px, 68%);
+  gap: 8px;
+}
+
+body.is-mobile-rotated .lb-back-link {
+  min-height: 36px;
+  font-size: 16px;
+}
+
+body.is-mobile-rotated .lb-play-btn {
+  min-height: 36px;
+  padding: 6px 20px;
+  font-size: 15px;
+}
+
+body.is-mobile-rotated .lb-hero-head {
+  gap: 6px;
+}
+
+body.is-mobile-rotated .lb-title {
+  font-size: 28px;
+}
+
+body.is-mobile-rotated .lb-tab {
+  font-size: 15px;
+  padding: 4px 0 7px;
+}
+
+body.is-mobile-rotated .lb-champion-banner {
+  padding: 8px 14px;
+}
+
+body.is-mobile-rotated .champ-crown-svg {
+  width: 18px;
+  height: 14px;
+}
+
+body.is-mobile-rotated .champ-rank-num {
+  font-size: 22px;
+}
+
+body.is-mobile-rotated .champ-name {
+  font-size: 20px;
+}
+
+body.is-mobile-rotated .champ-score {
+  font-size: 26px;
+}
+
+body.is-mobile-rotated .lb-rank-list {
+  gap: 6px;
+}
+
+body.is-mobile-rotated .lb-strip {
+  padding: 7px 12px 9px;
+}
+
+body.is-mobile-rotated .strip-rank {
+  font-size: 20px;
+}
+
+body.is-mobile-rotated .strip-name {
+  font-size: 17px;
+}
+
+body.is-mobile-rotated .strip-score {
+  font-size: 22px;
+}
+
+body.is-mobile-rotated .lb-empty-state.is-error {
+  padding: 14px 16px;
+  margin-top: 4px;
+}
+
+body.is-mobile-rotated .lb-error-title {
+  font-size: 18px;
+}
+
+body.is-mobile-rotated .lb-error-detail {
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+
+body.is-mobile-rotated .lb-retry-btn {
+  min-height: 34px;
+  padding: 6px 14px;
+  font-size: 13.5px;
+}
+
+body.is-mobile-rotated .lb-self-strip {
+  padding-top: 6px;
+}
+
+body.is-mobile-rotated .lb-self-name {
+  font-size: 18px;
+}
+
 /* ==========================================================================
-   PWA IN-APP INSTALL BUTTON, iOS GUIDE & OFFLINE INDICATOR
+   PWA IN-APP INSTALL BUTTON, INSTALL BANNER, GUIDE MODAL & OFFLINE INDICATOR
    ========================================================================== */
 .title-install-btn {
   appearance: none;
@@ -2226,17 +2706,156 @@ body[data-view="leaderboard"] #pause-modal {
   background: linear-gradient(180deg, rgba(236, 192, 84, 0.34), rgba(24, 31, 48, 0.94));
 }
 
-.title-install-btn:focus-visible {
+.title-install-btn:focus-visible,
+.pwa-banner-btn:focus-visible,
+.pwa-banner-dismiss:focus-visible {
   outline: 2px solid var(--sw-gold-bright);
   outline-offset: 2px;
 }
 
+.pwa-install-banner {
+  display: none;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px 10px 16px;
+  border-radius: 4px;
+  border: 1px solid rgba(236, 192, 84, 0.44);
+  background-color: rgba(11, 16, 28, 0.92);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.5);
+  pointer-events: auto;
+  flex-shrink: 0;
+}
+
+.pwa-install-banner.is-visible {
+  display: flex;
+}
+
+.pwa-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pwa-banner-title {
+  font-family: var(--sw-font-display);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--sw-gold-bright);
+  line-height: 1;
+}
+
+.pwa-banner-sub {
+  font-size: 12px;
+  color: var(--sw-ink-muted);
+  line-height: 1.25;
+}
+
+.pwa-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pwa-banner-btn {
+  appearance: none;
+  border: 1px solid #ffdf8a;
+  background-color: var(--sw-gold);
+  color: #101522;
+  font-family: var(--sw-font-display);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 7px 14px;
+  min-height: 34px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, transform 140ms ease;
+}
+
+.pwa-banner-btn:hover {
+  background-color: var(--sw-gold-bright);
+  transform: translateY(-1px);
+}
+
+.pwa-banner-dismiss {
+  appearance: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 3px;
+  border: 1px solid rgba(251, 246, 235, 0.18);
+  background: transparent;
+  color: var(--sw-ink-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+
+.pwa-banner-dismiss:hover {
+  color: var(--sw-ink);
+  border-color: rgba(251, 246, 235, 0.42);
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .pwa-install-banner {
+    padding: 6px 8px 6px 12px;
+    gap: 10px;
+  }
+
+  .pwa-banner-title {
+    font-size: 14px;
+  }
+
+  .pwa-banner-sub {
+    display: none;
+  }
+
+  .pwa-banner-btn {
+    min-height: 30px;
+    padding: 5px 12px;
+    font-size: 13px;
+  }
+
+  .pwa-banner-dismiss {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+body.is-mobile-rotated .pwa-install-banner {
+  padding: 6px 8px 6px 12px;
+  gap: 10px;
+}
+
+body.is-mobile-rotated .pwa-banner-title {
+  font-size: 14px;
+}
+
+body.is-mobile-rotated .pwa-banner-sub {
+  display: none;
+}
+
+body.is-mobile-rotated .pwa-banner-btn {
+  min-height: 30px;
+  padding: 5px 12px;
+  font-size: 13px;
+}
+
+body.is-mobile-rotated .pwa-banner-dismiss {
+  width: 28px;
+  height: 28px;
+}
+
 .pwa-ios-card {
-  max-width: 400px;
+  max-width: 420px;
 }
 
 .pwa-ios-steps {
-  margin: 0 0 22px 18px;
+  margin: 0 0 18px 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2259,6 +2878,8 @@ body[data-view="leaderboard"] #pause-modal {
   opacity: 0;
   pointer-events: none;
   padding: 9px 18px;
+  max-width: calc(100% - 28px);
+  text-align: center;
   background-color: rgba(15, 22, 36, 0.94);
   border-top: 2px solid var(--sw-gold);
   border-bottom: 1px solid rgba(236, 192, 84, 0.3);
@@ -2267,7 +2888,6 @@ body[data-view="leaderboard"] #pause-modal {
   font-size: 11.5px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  white-space: nowrap;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
   transition: opacity 200ms ease, transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }

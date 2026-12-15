@@ -40,6 +40,7 @@
   </script>
 </head>
 <body data-state="title">
+  <div id="app-viewport" class="app-viewport">
   <!-- Full-Bleed Isolated 3D WebGL Stage -->
   <main id="sunwing-stage" class="sunwing-stage"></main>
 
@@ -137,9 +138,26 @@
       <p id="title-best-line" class="title-best-line tabular-nums" aria-live="polite"></p>
     </div>
 
-    <div class="title-controls-hint" aria-label="Flight Controls">
-      <span class="controls-desktop">Arrow Keys: Fly &nbsp;·&nbsp; Space: Boost &nbsp;·&nbsp; Click / F: Shoot &nbsp;·&nbsp; Q: Dodge Roll</span>
-      <span class="controls-touch">Left Thumb: Fly &nbsp;·&nbsp; Right Buttons: Shoot, Boost &amp; Dodge</span>
+    <div class="title-bottom-bar">
+      <div class="title-controls-hint" aria-label="Flight Controls">
+        <span class="controls-desktop">Arrow Keys: Fly &nbsp;·&nbsp; Space: Boost &nbsp;·&nbsp; Click / F: Shoot &nbsp;·&nbsp; Q: Dodge Roll</span>
+        <span class="controls-touch">Left Thumb: Fly &nbsp;·&nbsp; Right Buttons: Shoot, Boost &amp; Dodge</span>
+      </div>
+
+      <aside id="pwa-install-banner" class="pwa-install-banner" aria-label="Install SUNWING App">
+        <div class="pwa-banner-copy">
+          <span class="pwa-banner-title">Install SUNWING</span>
+          <span id="pwa-banner-sub" class="pwa-banner-sub">Play fullscreen &amp; offline</span>
+        </div>
+        <div class="pwa-banner-actions">
+          <button id="btn-pwa-banner-install" type="button" class="pwa-banner-btn">Install</button>
+          <button id="btn-pwa-banner-dismiss" type="button" class="pwa-banner-dismiss" aria-label="Dismiss install prompt" title="Dismiss">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+      </aside>
     </div>
   </section>
 
@@ -461,15 +479,35 @@
   </div>
 
   <!-- ======================================================================
-       iOS SAFARI ADD-TO-HOME-SCREEN GUIDE MODAL
+       OFFLINE / UNREACHABLE LEADERBOARD CHOICE MODAL
+       ====================================================================== -->
+  <div id="offline-play-modal" class="modal-scrim offline-modal-scrim" role="dialog" aria-modal="true" aria-labelledby="offline-play-title">
+    <div class="modal-card offline-play-card">
+      <div class="modal-header">
+        <h2 id="offline-play-title" class="modal-title is-warning">You&apos;re Offline</h2>
+        <p id="offline-play-body" class="modal-subtitle">
+          Check your internet connection to save scores to the global leaderboard, or continue playing offline — your game won&apos;t be saved or appear on the leaderboard.
+        </p>
+      </div>
+      <div id="offline-play-status" class="callsign-status" aria-live="polite"></div>
+      <div class="modal-actions">
+        <button id="btn-offline-proceed" type="button" class="btn-primary">Play Offline</button>
+        <button id="btn-offline-retry" type="button" class="btn-secondary">Check Connection</button>
+        <button id="btn-offline-cancel" type="button" class="btn-secondary">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       INSTALL APP GUIDE MODAL (iOS Safari, Android Chrome, & Desktop)
        ====================================================================== -->
   <div id="pwa-ios-modal" class="modal-scrim" role="dialog" aria-modal="true" aria-labelledby="pwa-ios-title">
     <div class="modal-card pwa-ios-card">
       <div class="modal-header">
         <h2 id="pwa-ios-title" class="modal-title">Install SUNWING</h2>
-        <p class="modal-subtitle">Add SUNWING to your home screen for fullscreen offline flight.</p>
+        <p id="pwa-install-subtitle" class="modal-subtitle">Add SUNWING to your home screen for fullscreen offline flight.</p>
       </div>
-      <ol class="pwa-ios-steps">
+      <ol id="pwa-install-steps" class="pwa-ios-steps">
         <li>Tap the <strong>Share</strong> button in Safari&apos;s toolbar.</li>
         <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
         <li>Tap <strong>Add</strong> to launch SUNWING as an app.</li>
@@ -482,7 +520,8 @@
 
   <!-- Non-intrusive Offline Mode Banner (appears only when disconnected) -->
   <div id="pwa-offline-toast" class="pwa-offline-toast" role="status" aria-live="polite">
-    Offline Mode · Flight ready, scores sync when reconnected
+    Offline · You can play, but scores won&apos;t save to the leaderboard
+  </div>
   </div>
 
   <script type="module" src="/src/main.ts"></script>

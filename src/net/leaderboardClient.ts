@@ -38,7 +38,38 @@ export interface LeaderboardSnapshot {
   updatedAt: number;
 }
 
-export type ServiceErrorCode = "DB_NOT_CONFIGURED" | "DB_UNAVAILABLE" | "NETWORK_ERROR";
+export type ServiceErrorCode = "OFFLINE" | "DB_NOT_CONFIGURED" | "DB_UNAVAILABLE" | "NETWORK_ERROR";
+
+export const OFFLINE_ERROR_MESSAGE =
+  "You're offline. Check your connection to save scores, or play offline (your game won't be saved or appear on the leaderboard).";
+
+export function isBrowserOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+export function classifyRequestFailure(
+  err: unknown,
+  offline: boolean
+): { code: ServiceErrorCode; error: string } {
+  if (offline) {
+    return { code: "OFFLINE", error: OFFLINE_ERROR_MESSAGE };
+  }
+  const isTimeout =
+    err instanceof Error &&
+    (err.name === "AbortError" || err.message.toLowerCase().includes("abort"));
+  if (isTimeout) {
+    return {
+      code: "NETWORK_ERROR",
+      error:
+        "Connection to the leaderboard server timed out. Check your connection, or play unranked (your game won't be saved).",
+    };
+  }
+  return {
+    code: "NETWORK_ERROR",
+    error:
+      "Can't connect to the leaderboard server right now. Check your connection, or play unranked (your game won't be saved).",
+  };
+}
 
 export interface CheckUsernameResponse {
   ok: boolean;
@@ -170,6 +201,7 @@ async function safeParseJson<T>(res: Response): Promise<T | null> {
 }
 
 function extractServiceCode(code: unknown): ServiceErrorCode {
+  if (code === "OFFLINE") return "OFFLINE";
   if (code === "DB_NOT_CONFIGURED") return "DB_NOT_CONFIGURED";
   if (code === "DB_UNAVAILABLE") return "DB_UNAVAILABLE";
   return "DB_UNAVAILABLE";
@@ -238,6 +270,9 @@ export class LeaderboardClient {
   }
 
   public async fetchMeResult(): Promise<FetchMeResult> {
+    if (isBrowserOffline()) {
+      return { ok: false, code: "OFFLINE", error: OFFLINE_ERROR_MESSAGE };
+    }
     try {
       const res = await this.fetchWithTimeout("/api/player/me", {
         headers: this.headers(),
@@ -254,20 +289,28 @@ export class LeaderboardClient {
           ok: false,
           code: extractServiceCode(data?.code),
           error:
-            data?.error || "Global leaderboard database is temporarily unavailable.",
+            data?.error ||
+            `Leaderboard server returned HTTP ${res.status}. Please try again in a moment.`,
         };
       }
       return { ok: true, player: data?.player ?? null };
-    } catch {
-      return {
-        ok: false,
-        code: "NETWORK_ERROR",
-        error: "Unable to reach the leaderboard server. Check your connection.",
-      };
+    } catch (err) {
+      const classified = classifyRequestFailure(err, isBrowserOffline());
+      return { ok: false, ...classified };
     }
   }
 
   public async checkUsername(username: string): Promise<CheckUsernameResponse> {
+    if (isBrowserOffline()) {
+      return {
+        ok: false,
+        code: "OFFLINE",
+        available: false,
+        ownedBySelf: false,
+        normalized: username.trim(),
+        error: OFFLINE_ERROR_MESSAGE,
+      };
+    }
     try {
       const res = await this.fetchWithTimeout(
         `/api/player/check?username=${encodeURIComponent(username)}`,
@@ -284,23 +327,33 @@ export class LeaderboardClient {
           available: false,
           ownedBySelf: false,
           normalized: username.trim(),
-          error: data?.error || "Could not verify username right now.",
+          error:
+            data?.error ||
+            `Leaderboard server returned HTTP ${res.status}. Check your connection or play unranked.`,
         };
       }
       return data;
-    } catch {
+    } catch (err) {
+      const classified = classifyRequestFailure(err, isBrowserOffline());
       return {
         ok: false,
-        code: "NETWORK_ERROR",
+        code: classified.code,
         available: false,
         ownedBySelf: false,
         normalized: username.trim(),
-        error: "Unable to reach the leaderboard server. Check your connection.",
+        error: classified.error,
       };
     }
   }
 
   public async claimUsername(username: string): Promise<ClaimResponse> {
+    if (isBrowserOffline()) {
+      return {
+        ok: false,
+        code: "OFFLINE",
+        error: OFFLINE_ERROR_MESSAGE,
+      };
+    }
     try {
       const res = await this.fetchWithTimeout("/api/player/claim", {
         method: "POST",
@@ -313,23 +366,31 @@ export class LeaderboardClient {
         return {
           ok: false,
           code: "DB_UNAVAILABLE",
-          error: "Leaderboard server returned an invalid response. Please try again.",
+          error: `Leaderboard server returned HTTP ${res.status}. Check your connection or play unranked.`,
         };
       }
       if (data.ok && data.player?.username) {
         this.setCachedUsername(data.player.username);
       }
       return data;
-    } catch {
+    } catch (err) {
+      const classified = classifyRequestFailure(err, isBrowserOffline());
       return {
         ok: false,
-        code: "NETWORK_ERROR",
-        error: "Unable to reach the leaderboard server. Check your connection and try again.",
+        code: classified.code,
+        error: classified.error,
       };
     }
   }
 
   public async submitRun(summary: RunSummary, username?: string | null): Promise<SubmitRunResponse> {
+    if (isBrowserOffline()) {
+      return {
+        ok: false,
+        code: "OFFLINE",
+        error: "You're offline — this run was not saved and won't appear on the global leaderboard.",
+      };
+    }
     const resolvedUsername = username?.trim() || this.getCachedUsername() || undefined;
     try {
       const res = await this.fetchWithTimeout("/api/runs", {
@@ -353,15 +414,16 @@ export class LeaderboardClient {
         return {
           ok: false,
           code: "DB_UNAVAILABLE",
-          error: "Leaderboard server returned an invalid response while saving your score.",
+          error: `Leaderboard server returned HTTP ${res.status} while saving your score.`,
         };
       }
       return data;
-    } catch {
+    } catch (err) {
+      const classified = classifyRequestFailure(err, isBrowserOffline());
       return {
         ok: false,
-        code: "NETWORK_ERROR",
-        error: "Unable to reach the leaderboard server to upload your score.",
+        code: classified.code,
+        error: classified.error,
       };
     }
   }
@@ -369,6 +431,13 @@ export class LeaderboardClient {
   public async fetchLeaderboardResult(
     sort: LeaderboardSort = "score"
   ): Promise<FetchLeaderboardResult> {
+    if (isBrowserOffline()) {
+      return {
+        ok: false,
+        code: "OFFLINE",
+        error: OFFLINE_ERROR_MESSAGE,
+      };
+    }
     try {
       const res = await this.fetchWithTimeout(
         `/api/leaderboard?sort=${encodeURIComponent(sort)}&limit=50`,
@@ -386,15 +455,16 @@ export class LeaderboardClient {
           code: extractServiceCode(data?.code),
           error:
             data?.error ||
-            "Global leaderboard database is temporarily unavailable. Please try again in a moment.",
+            `Leaderboard server returned HTTP ${res.status}. Please try again in a moment.`,
         };
       }
       return { ok: true, snapshot: data };
-    } catch {
+    } catch (err) {
+      const classified = classifyRequestFailure(err, isBrowserOffline());
       return {
         ok: false,
-        code: "NETWORK_ERROR",
-        error: "Unable to reach the leaderboard server. Check your connection.",
+        code: classified.code,
+        error: classified.error,
       };
     }
   }

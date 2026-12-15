@@ -13,6 +13,7 @@ import { SunwingAudio } from "./game/audio";
 import { SunwingHud } from "./ui/hud";
 import { LeaderboardUiController } from "./ui/leaderboard";
 import { PwaController } from "./ui/pwa";
+import { mapRotatedPointerDelta, shouldAutoRotateMobile } from "./ui/viewport";
 import type { GameMode } from "./game/types";
 
 const BEST_SCORE_STORAGE_KEY = "sunwing_best_score_v1";
@@ -35,17 +36,22 @@ function saveBestScore(score: number): void {
   }
 }
 
-function isMobileDevice(): boolean {
-  return (
+function isTouchCapableDevice(): boolean {
+  return Boolean(
     window.matchMedia?.("(pointer: coarse)").matches ||
-    "ontouchstart" in window ||
-    Math.min(window.innerWidth, window.innerHeight) <= 820
+      "ontouchstart" in window ||
+      (navigator.maxTouchPoints ?? 0) > 0
   );
+}
+
+function isMobileDevice(): boolean {
+  return isTouchCapableDevice() || Math.min(window.innerWidth, window.innerHeight) <= 820;
 }
 
 /**
  * Automatically enters fullscreen (when permitted) and locks mobile devices to landscape
- * on user tap via the Screen Orientation API, degrading gracefully on browsers like iOS Safari.
+ * on user tap via the Screen Orientation API, degrading gracefully on browsers like iOS Safari
+ * (where CSS landscape auto-rotation keeps all screens rotated seamlessly).
  */
 async function requestMobileLandscape(): Promise<void> {
   if (!isMobileDevice()) return;
@@ -71,7 +77,7 @@ async function requestMobileLandscape(): Promise<void> {
       await orient.lock("landscape");
     }
   } catch {
-    // Gracefully fall back if OS/browser restricts programmatic orientation lock
+    // Gracefully fall back to CSS landscape auto-rotation
   }
 }
 
@@ -90,10 +96,45 @@ function bootstrap(): void {
   const input = createEmptyInput();
   const audio = new SunwingAudio();
   let renderer: SunwingRenderer | null = null;
+  let isMobileRotated = false;
   let rendererReadyResolve!: (r: SunwingRenderer) => void;
   const rendererReady = new Promise<SunwingRenderer>((resolve) => {
     rendererReadyResolve = resolve;
   });
+
+  const syncMobileRotation = () => {
+    const nextRotated = shouldAutoRotateMobile(
+      window.innerWidth,
+      window.innerHeight,
+      isTouchCapableDevice()
+    );
+    isMobileRotated = nextRotated;
+    document.body.classList.toggle("is-mobile-rotated", nextRotated);
+    if (renderer) {
+      renderer.resize();
+      window.requestAnimationFrame(() => renderer?.resize());
+    }
+  };
+
+  // Auto-rotate mobile phones to landscape immediately on load (including Title Screen & Leaderboard)
+  syncMobileRotation();
+  window.addEventListener("resize", syncMobileRotation);
+  window.addEventListener("orientationchange", () => {
+    syncMobileRotation();
+    window.setTimeout(syncMobileRotation, 120);
+  });
+  screen.orientation?.addEventListener?.("change", syncMobileRotation);
+
+  // Also attempt native hardware orientation lock on first touch gesture on mobile
+  if (isTouchCapableDevice()) {
+    window.addEventListener(
+      "pointerdown",
+      () => {
+        void requestMobileLandscape();
+      },
+      { once: true, passive: true }
+    );
+  }
 
   const stickZone = document.getElementById("touch-stick-zone");
   const stickKnob = document.getElementById("touch-stick-knob");
@@ -353,9 +394,10 @@ function bootstrap(): void {
       const rect = stickZone.getBoundingClientRect();
       const cx = rect.left + rect.width * 0.5;
       const cy = rect.top + rect.height * 0.5;
-      const maxR = Math.max(24, rect.width * 0.36);
-      let dx = ev.clientX - cx;
-      let dy = ev.clientY - cy;
+      const maxR = Math.max(24, Math.min(rect.width, rect.height) * 0.36);
+      const mapped = mapRotatedPointerDelta(ev.clientX - cx, ev.clientY - cy, isMobileRotated);
+      let dx = mapped.dx;
+      let dy = mapped.dy;
       const dist = Math.hypot(dx, dy);
       if (dist > maxR) {
         dx = (dx / dist) * maxR;
