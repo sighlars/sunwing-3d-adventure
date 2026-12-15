@@ -153,7 +153,9 @@ export class LeaderboardClient {
   private readonly deviceId: string;
   private socket: WebSocket | null = null;
   private reconnectTimer: number | null = null;
+  private pollTimer: number | null = null;
   private reconnectAttempt = 0;
+  private wsEverOpened = false;
   private closed = false;
   private onRealtimeEvent: ((ev: RealtimeLeaderboardEvent) => void) | null = null;
   private onConnectionChange: ((connected: boolean) => void) | null = null;
@@ -172,9 +174,23 @@ export class LeaderboardClient {
     return h;
   }
 
+  private async fetchWithTimeout(
+    input: string,
+    init: RequestInit,
+    timeoutMs = 5000
+  ): Promise<Response> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(input, { ...init, signal: controller.signal });
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
   public async fetchMe(): Promise<PlayerProfile | null> {
     try {
-      const res = await fetch("/api/player/me", {
+      const res = await this.fetchWithTimeout("/api/player/me", {
         headers: this.headers(),
         credentials: "same-origin",
       });
@@ -188,7 +204,7 @@ export class LeaderboardClient {
 
   public async checkUsername(username: string): Promise<CheckUsernameResponse> {
     try {
-      const res = await fetch(
+      const res = await this.fetchWithTimeout(
         `/api/player/check?username=${encodeURIComponent(username)}`,
         {
           headers: this.headers(),
@@ -218,7 +234,7 @@ export class LeaderboardClient {
 
   public async claimUsername(username: string): Promise<ClaimResponse> {
     try {
-      const res = await fetch("/api/player/claim", {
+      const res = await this.fetchWithTimeout("/api/player/claim", {
         method: "POST",
         headers: this.headers(true),
         credentials: "same-origin",
@@ -236,7 +252,7 @@ export class LeaderboardClient {
 
   public async submitRun(summary: RunSummary): Promise<SubmitRunResponse> {
     try {
-      const res = await fetch("/api/runs", {
+      const res = await this.fetchWithTimeout("/api/runs", {
         method: "POST",
         headers: this.headers(true),
         credentials: "same-origin",
@@ -262,10 +278,13 @@ export class LeaderboardClient {
 
   public async fetchLeaderboard(sort: LeaderboardSort = "score"): Promise<LeaderboardSnapshot | null> {
     try {
-      const res = await fetch(`/api/leaderboard?sort=${encodeURIComponent(sort)}&limit=50`, {
-        headers: this.headers(),
-        credentials: "same-origin",
-      });
+      const res = await this.fetchWithTimeout(
+        `/api/leaderboard?sort=${encodeURIComponent(sort)}&limit=50`,
+        {
+          headers: this.headers(),
+          credentials: "same-origin",
+        }
+      );
       if (!res.ok) return null;
       return (await res.json()) as LeaderboardSnapshot;
     } catch {
@@ -289,10 +308,33 @@ export class LeaderboardClient {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.pollTimer !== null) {
+      window.clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
     if (this.socket) {
       this.socket.close();
       this.socket = null;
     }
+  }
+
+  private startPollingFallback(): void {
+    if (this.closed || this.pollTimer !== null) return;
+    this.pollTimer = window.setInterval(async () => {
+      if (this.closed || document.hidden) return;
+      const [score, speed] = await Promise.all([
+        this.fetchLeaderboard("score"),
+        this.fetchLeaderboard("speed"),
+      ]);
+      if (score && speed && !this.closed) {
+        this.onConnectionChange?.(true);
+        this.onRealtimeEvent?.({
+          type: "leaderboard:init",
+          boards: { score, speed },
+          sentAt: Date.now(),
+        });
+      }
+    }, 5000);
   }
 
   private openSocket(): void {
@@ -309,7 +351,12 @@ export class LeaderboardClient {
       this.socket = ws;
 
       ws.addEventListener("open", () => {
+        this.wsEverOpened = true;
         this.reconnectAttempt = 0;
+        if (this.pollTimer !== null) {
+          window.clearInterval(this.pollTimer);
+          this.pollTimer = null;
+        }
         this.onConnectionChange?.(true);
       });
 
@@ -327,11 +374,18 @@ export class LeaderboardClient {
       ws.addEventListener("close", () => {
         this.socket = null;
         this.onConnectionChange?.(false);
-        if (!this.closed) {
-          const delayMs = Math.min(8000, 1000 * Math.pow(2, this.reconnectAttempt));
-          this.reconnectAttempt++;
-          this.reconnectTimer = window.setTimeout(() => this.openSocket(), delayMs);
+        if (this.closed) return;
+
+        // Serverless hosts (like Vercel) do not support persistent WebSockets;
+        // after 2 initial failures, switch quietly to lightweight REST polling.
+        if (!this.wsEverOpened && this.reconnectAttempt >= 1) {
+          this.startPollingFallback();
+          return;
         }
+
+        const delayMs = Math.min(8000, 1000 * Math.pow(2, this.reconnectAttempt));
+        this.reconnectAttempt++;
+        this.reconnectTimer = window.setTimeout(() => this.openSocket(), delayMs);
       });
 
       ws.addEventListener("error", () => {
@@ -339,6 +393,7 @@ export class LeaderboardClient {
       });
     } catch {
       this.onConnectionChange?.(false);
+      this.startPollingFallback();
     }
   }
 }

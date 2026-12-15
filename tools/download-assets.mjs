@@ -11,20 +11,10 @@ const EXPECTED_GYM_V5_SHA256 = 'de3a2d6df9c6255973a15b20af3ad6f4649855b7d1a909ef
 
 const GLB_SLUGS = [
   "android_statues_v2",
-  "campus_collectibles_v2",
-  "campus_environment_v3",
-  "campus_horizon_arch_v5",
-  "campus_landmarks_v2",
-  "gbike_and_vehicles_v2",
   "gradient_canopy_v6",
-  "gym_interior_v5",
   "pelican_hero_v3",
-  "priority_gbike_v9",
-  "props_and_bridge_v6",
-  "props_and_finale_v4",
   "stan_trex_v5",
   "tpu_8i",
-  "trees_v4",
   "waymo_gen6_v4"
 ];
 

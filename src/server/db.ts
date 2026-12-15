@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -221,14 +222,35 @@ export class SunwingDatabase {
   private readonly db: DatabaseSync;
 
   constructor(dbPath?: string, seedHouseAces = true) {
-    const resolvedPath = dbPath ?? path.resolve(process.cwd(), "data", "sunwing.db");
-    if (resolvedPath !== ":memory:") {
-      mkdirSync(path.dirname(resolvedPath), { recursive: true });
-    }
-    this.db = new DatabaseSync(resolvedPath);
+    const defaultPath = process.env.SUNWING_DB_PATH
+      ? path.resolve(process.env.SUNWING_DB_PATH)
+      : process.env.VERCEL
+        ? path.join(tmpdir(), "sunwing-data", "sunwing.db")
+        : path.resolve(process.cwd(), "data", "sunwing.db");
+
+    const requestedPath = dbPath ?? defaultPath;
+    this.db = this.openWritableDatabase(requestedPath);
     this.initSchema();
     if (seedHouseAces) {
       this.seedInitialAcesIfEmpty();
+    }
+  }
+
+  private openWritableDatabase(requestedPath: string): DatabaseSync {
+    if (requestedPath === ":memory:") {
+      return new DatabaseSync(":memory:");
+    }
+    try {
+      mkdirSync(path.dirname(requestedPath), { recursive: true });
+      return new DatabaseSync(requestedPath);
+    } catch {
+      const fallbackPath = path.join(tmpdir(), "sunwing-data", "sunwing.db");
+      try {
+        mkdirSync(path.dirname(fallbackPath), { recursive: true });
+        return new DatabaseSync(fallbackPath);
+      } catch {
+        return new DatabaseSync(":memory:");
+      }
     }
   }
 

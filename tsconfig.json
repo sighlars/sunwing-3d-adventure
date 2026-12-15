@@ -13,6 +13,7 @@
   "include": [
     "vite.config.ts",
     "server.ts",
+    "api/**/*.ts",
     "src/**/*.ts"
   ],
   "exclude": [

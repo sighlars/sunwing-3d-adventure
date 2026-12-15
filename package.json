@@ -3,6 +3,9 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "predev": "([ -d node_modules/.bin ] || bun install || npm install) && node tools/download-assets.mjs",
     "dev": "tsx server.ts",
