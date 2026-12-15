@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@libsql/client": "^0.18.0",
     "@types/express": "^5.0.6",
     "@types/ws": "^8.18.2",
     "@vercel/analytics": "^2.0.1",

@@ -38,8 +38,11 @@ export interface LeaderboardSnapshot {
   updatedAt: number;
 }
 
+export type ServiceErrorCode = "DB_NOT_CONFIGURED" | "DB_UNAVAILABLE" | "NETWORK_ERROR";
+
 export interface CheckUsernameResponse {
   ok: boolean;
+  code?: ServiceErrorCode;
   available: boolean;
   ownedBySelf: boolean;
   normalized: string;
@@ -49,7 +52,7 @@ export interface CheckUsernameResponse {
 
 export interface ClaimResponse {
   ok: boolean;
-  code?: "INVALID" | "TAKEN" | "INVALID_DEVICE";
+  code?: "INVALID" | "TAKEN" | "INVALID_DEVICE" | ServiceErrorCode;
   error?: string;
   suggestions?: string[];
   player?: PlayerProfile;
@@ -58,7 +61,7 @@ export interface ClaimResponse {
 
 export interface SubmitRunResponse {
   ok: boolean;
-  code?: "NO_PLAYER" | "INVALID_DEVICE" | "INVALID_PAYLOAD";
+  code?: "NO_PLAYER" | "INVALID_DEVICE" | "INVALID_PAYLOAD" | ServiceErrorCode;
   error?: string;
   player?: PlayerProfile;
   rank?: number;
@@ -67,6 +70,14 @@ export interface SubmitRunResponse {
   pointsToNextRank?: number | null;
   nextPilotName?: string | null;
 }
+
+export type FetchMeResult =
+  | { ok: true; player: PlayerProfile | null }
+  | { ok: false; code: ServiceErrorCode; error: string };
+
+export type FetchLeaderboardResult =
+  | { ok: true; snapshot: LeaderboardSnapshot }
+  | { ok: false; code: ServiceErrorCode; error: string };
 
 export interface RealtimeLeaderboardEvent {
   type: "leaderboard:init" | "leaderboard:update";
@@ -150,6 +161,20 @@ export function getOrCreateDeviceId(): string {
   }
 }
 
+async function safeParseJson<T>(res: Response): Promise<T | null> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+function extractServiceCode(code: unknown): ServiceErrorCode {
+  if (code === "DB_NOT_CONFIGURED") return "DB_NOT_CONFIGURED";
+  if (code === "DB_UNAVAILABLE") return "DB_UNAVAILABLE";
+  return "DB_UNAVAILABLE";
+}
+
 export class LeaderboardClient {
   private readonly deviceId: string;
   private socket: WebSocket | null = null;
@@ -160,6 +185,7 @@ export class LeaderboardClient {
   private closed = false;
   private onRealtimeEvent: ((ev: RealtimeLeaderboardEvent) => void) | null = null;
   private onConnectionChange: ((connected: boolean) => void) | null = null;
+  private onRealtimeError: ((code: ServiceErrorCode, error: string) => void) | null = null;
 
   constructor() {
     this.deviceId = getOrCreateDeviceId();
@@ -200,7 +226,7 @@ export class LeaderboardClient {
   private async fetchWithTimeout(
     input: string,
     init: RequestInit,
-    timeoutMs = 5000
+    timeoutMs = 8000
   ): Promise<Response> {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -211,17 +237,33 @@ export class LeaderboardClient {
     }
   }
 
-  public async fetchMe(): Promise<PlayerProfile | null> {
+  public async fetchMeResult(): Promise<FetchMeResult> {
     try {
       const res = await this.fetchWithTimeout("/api/player/me", {
         headers: this.headers(),
         credentials: "same-origin",
       });
-      if (!res.ok) return null;
-      const data = (await res.json()) as { player?: PlayerProfile | null };
-      return data.player ?? null;
+      const data = await safeParseJson<{
+        ok?: boolean;
+        player?: PlayerProfile | null;
+        code?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        return {
+          ok: false,
+          code: extractServiceCode(data?.code),
+          error:
+            data?.error || "Global leaderboard database is temporarily unavailable.",
+        };
+      }
+      return { ok: true, player: data?.player ?? null };
     } catch {
-      return null;
+      return {
+        ok: false,
+        code: "NETWORK_ERROR",
+        error: "Unable to reach the leaderboard server. Check your connection.",
+      };
     }
   }
 
@@ -234,23 +276,26 @@ export class LeaderboardClient {
           credentials: "same-origin",
         }
       );
-      if (!res.ok) {
+      const data = await safeParseJson<CheckUsernameResponse>(res);
+      if (!res.ok || !data) {
         return {
           ok: false,
+          code: extractServiceCode(data?.code),
           available: false,
           ownedBySelf: false,
           normalized: username.trim(),
-          error: "Could not verify username right now.",
+          error: data?.error || "Could not verify username right now.",
         };
       }
-      return (await res.json()) as CheckUsernameResponse;
+      return data;
     } catch {
       return {
         ok: false,
+        code: "NETWORK_ERROR",
         available: false,
         ownedBySelf: false,
         normalized: username.trim(),
-        error: "Unable to reach server.",
+        error: "Unable to reach the leaderboard server. Check your connection.",
       };
     }
   }
@@ -263,7 +308,14 @@ export class LeaderboardClient {
         credentials: "same-origin",
         body: JSON.stringify({ username }),
       });
-      const data = (await res.json()) as ClaimResponse;
+      const data = await safeParseJson<ClaimResponse>(res);
+      if (!data) {
+        return {
+          ok: false,
+          code: "DB_UNAVAILABLE",
+          error: "Leaderboard server returned an invalid response. Please try again.",
+        };
+      }
       if (data.ok && data.player?.username) {
         this.setCachedUsername(data.player.username);
       }
@@ -271,7 +323,8 @@ export class LeaderboardClient {
     } catch {
       return {
         ok: false,
-        error: "Could not save username right now. Check connection and try again.",
+        code: "NETWORK_ERROR",
+        error: "Unable to reach the leaderboard server. Check your connection and try again.",
       };
     }
   }
@@ -295,16 +348,27 @@ export class LeaderboardClient {
           username: resolvedUsername,
         }),
       });
-      return (await res.json()) as SubmitRunResponse;
+      const data = await safeParseJson<SubmitRunResponse>(res);
+      if (!data) {
+        return {
+          ok: false,
+          code: "DB_UNAVAILABLE",
+          error: "Leaderboard server returned an invalid response while saving your score.",
+        };
+      }
+      return data;
     } catch {
       return {
         ok: false,
-        error: "Unable to upload flight score right now.",
+        code: "NETWORK_ERROR",
+        error: "Unable to reach the leaderboard server to upload your score.",
       };
     }
   }
 
-  public async fetchLeaderboard(sort: LeaderboardSort = "score"): Promise<LeaderboardSnapshot | null> {
+  public async fetchLeaderboardResult(
+    sort: LeaderboardSort = "score"
+  ): Promise<FetchLeaderboardResult> {
     try {
       const res = await this.fetchWithTimeout(
         `/api/leaderboard?sort=${encodeURIComponent(sort)}&limit=50`,
@@ -313,19 +377,36 @@ export class LeaderboardClient {
           credentials: "same-origin",
         }
       );
-      if (!res.ok) return null;
-      return (await res.json()) as LeaderboardSnapshot;
+      const data = await safeParseJson<
+        LeaderboardSnapshot & { ok?: boolean; code?: string; error?: string }
+      >(res);
+      if (!res.ok || !data || !Array.isArray(data.entries)) {
+        return {
+          ok: false,
+          code: extractServiceCode(data?.code),
+          error:
+            data?.error ||
+            "Global leaderboard database is temporarily unavailable. Please try again in a moment.",
+        };
+      }
+      return { ok: true, snapshot: data };
     } catch {
-      return null;
+      return {
+        ok: false,
+        code: "NETWORK_ERROR",
+        error: "Unable to reach the leaderboard server. Check your connection.",
+      };
     }
   }
 
   public connectRealtime(
     onEvent: (ev: RealtimeLeaderboardEvent) => void,
-    onStatus?: (connected: boolean) => void
+    onStatus?: (connected: boolean) => void,
+    onError?: (code: ServiceErrorCode, error: string) => void
   ): void {
     this.onRealtimeEvent = onEvent;
     this.onConnectionChange = onStatus ?? null;
+    this.onRealtimeError = onError ?? null;
     this.closed = false;
     this.openSocket();
   }
@@ -350,25 +431,31 @@ export class LeaderboardClient {
     if (this.closed || this.pollTimer !== null) return;
     this.pollTimer = window.setInterval(async () => {
       if (this.closed || document.hidden) return;
-      const [score, speed] = await Promise.all([
-        this.fetchLeaderboard("score"),
-        this.fetchLeaderboard("speed"),
+      const [scoreRes, speedRes] = await Promise.all([
+        this.fetchLeaderboardResult("score"),
+        this.fetchLeaderboardResult("speed"),
       ]);
-      if (score && speed && !this.closed) {
+      if (this.closed) return;
+      if (scoreRes.ok && speedRes.ok) {
         this.onConnectionChange?.(true);
         this.onRealtimeEvent?.({
           type: "leaderboard:init",
-          boards: { score, speed },
+          boards: { score: scoreRes.snapshot, speed: speedRes.snapshot },
           sentAt: Date.now(),
         });
+      } else {
+        const failed = !scoreRes.ok ? scoreRes : !speedRes.ok ? speedRes : null;
+        this.onConnectionChange?.(false);
+        if (failed) {
+          this.onRealtimeError?.(failed.code, failed.error);
+        }
       }
-    }, 5000);
+    }, 8000);
   }
 
   private openSocket(): void {
     if (this.closed) return;
     if (window.location.hostname.endsWith(".vercel.app")) {
-      this.onConnectionChange?.(true);
       this.startPollingFallback();
       return;
     }

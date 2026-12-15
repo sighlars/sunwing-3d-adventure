@@ -1908,6 +1908,64 @@ body[data-view="leaderboard"] #pause-modal {
   display: block;
 }
 
+.lb-empty-state.is-error {
+  padding: 24px 22px;
+  margin-top: 8px;
+  background-color: rgba(24, 18, 28, 0.86);
+  border: 1px solid rgba(248, 113, 113, 0.42);
+  border-left: 3px solid #f87171;
+  color: var(--sw-ink);
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%);
+}
+
+.lb-error-title {
+  font-family: var(--sw-font-display);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fca5a5;
+  margin-bottom: 6px;
+}
+
+.lb-error-detail {
+  font-size: 14px;
+  line-height: 1.5;
+  color: rgba(251, 246, 235, 0.86);
+  max-width: 58ch;
+  margin-bottom: 16px;
+}
+
+.lb-retry-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 8px 18px;
+  border-radius: 3px;
+  border: 1px solid rgba(236, 192, 84, 0.55);
+  background-color: rgba(236, 192, 84, 0.14);
+  color: var(--sw-gold-bright);
+  font-family: var(--sw-font-display);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.lb-retry-btn:hover {
+  background-color: rgba(236, 192, 84, 0.24);
+  border-color: var(--sw-gold-bright);
+  transform: translateY(-1px);
+}
+
+.lb-meta-line.is-error {
+  color: #fca5a5;
+}
+
 /* Quiet Docked Player Standing Strip (Borderless Hairline Divider, NOT a Boxed Card) */
 .lb-self-strip {
   display: flex;

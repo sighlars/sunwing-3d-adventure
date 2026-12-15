@@ -76,38 +76,57 @@ async function startNodeServer(): Promise<void> {
   });
 
   broadcastFn = (event, meta) => {
-    const boardScore = db.getLeaderboard("score", 50);
-    const boardSpeed = db.getLeaderboard("speed", 50);
-    const payload = JSON.stringify({
-      type: "leaderboard:update",
-      event,
-      pilot: meta.pilot,
-      score: meta.score ?? null,
-      rank: meta.rank ?? null,
-      isNewBest: Boolean(meta.isNewBest),
-      boards: {
-        score: boardScore,
-        speed: boardSpeed,
-      },
-      sentAt: Date.now(),
-    });
-    for (const client of wss.clients) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(payload);
+    void (async () => {
+      try {
+        const [boardScore, boardSpeed] = await Promise.all([
+          db.getLeaderboard("score", 50),
+          db.getLeaderboard("speed", 50),
+        ]);
+        const payload = JSON.stringify({
+          type: "leaderboard:update",
+          event,
+          pilot: meta.pilot,
+          score: meta.score ?? null,
+          rank: meta.rank ?? null,
+          isNewBest: Boolean(meta.isNewBest),
+          boards: {
+            score: boardScore,
+            speed: boardSpeed,
+          },
+          sentAt: Date.now(),
+        });
+        for (const client of wss.clients) {
+          if (client.readyState === WebSocket.OPEN) {
+            client.send(payload);
+          }
+        }
+      } catch {
+        // Ignore transient broadcast fetch errors
       }
-    }
+    })();
   };
 
   wss.on("connection", (ws) => {
-    const initPayload = JSON.stringify({
-      type: "leaderboard:init",
-      boards: {
-        score: db.getLeaderboard("score", 50),
-        speed: db.getLeaderboard("speed", 50),
-      },
-      sentAt: Date.now(),
-    });
-    ws.send(initPayload);
+    void (async () => {
+      try {
+        const [boardScore, boardSpeed] = await Promise.all([
+          db.getLeaderboard("score", 50),
+          db.getLeaderboard("speed", 50),
+        ]);
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const initPayload = JSON.stringify({
+          type: "leaderboard:init",
+          boards: {
+            score: boardScore,
+            speed: boardSpeed,
+          },
+          sentAt: Date.now(),
+        });
+        ws.send(initPayload);
+      } catch {
+        // Ignore transient init errors
+      }
+    })();
   });
 
   if (!IS_PROD) {

@@ -6,9 +6,14 @@ import {
   type LeaderboardSort,
   type PlayerProfile,
   type RealtimeLeaderboardEvent,
+  type ServiceErrorCode,
   type SubmitRunResponse,
 } from "../net/leaderboardClient";
 import type { GameMode, RunSummary } from "../game/types";
+
+function isServiceErrorCode(code: string | undefined): code is ServiceErrorCode {
+  return code === "DB_NOT_CONFIGURED" || code === "DB_UNAVAILABLE" || code === "NETWORK_ERROR";
+}
 
 export interface LeaderboardUiCallbacks {
   onPlayerUpdated: (player: PlayerProfile) => void;
@@ -45,6 +50,8 @@ export class LeaderboardUiController {
   private liveBannerTimer: number | null = null;
   private checkDebounceTimer: number | null = null;
   private isConnected = false;
+  private boardError: string | null = null;
+  private boardErrorCode: ServiceErrorCode | null = null;
 
   // Title controls
   private readonly btnTitleCallsign: HTMLButtonElement;
@@ -156,31 +163,55 @@ export class LeaderboardUiController {
       this.openLeaderboard(false);
     }
 
-    // Load synced device profile from SQLite; if serverless storage reset, silently restore cached username
-    const me = await this.client.fetchMe();
-    if (me) {
-      this.applyPlayer(me);
-    } else {
-      const cached = this.client.getCachedUsername();
-      if (cached) {
-        const restored = await this.client.claimUsername(cached);
-        if (restored.ok && restored.player) {
-          this.applyPlayer(restored.player);
+    // Load synced device profile from Turso; if DB is reachable & profile isn't found, restore cached username
+    const meRes = await this.client.fetchMeResult();
+    if (meRes.ok) {
+      if (meRes.player) {
+        this.applyPlayer(meRes.player);
+      } else {
+        const cached = this.client.getCachedUsername();
+        if (cached) {
+          const restored = await this.client.claimUsername(cached);
+          if (restored.ok && restored.player) {
+            this.applyPlayer(restored.player);
+          } else {
+            this.syncTitleCallsignUi();
+          }
         } else {
           this.syncTitleCallsignUi();
         }
-      } else {
-        this.syncTitleCallsignUi();
       }
+    } else {
+      this.boardError = meRes.error;
+      this.boardErrorCode = meRes.code;
+      this.syncTitleCallsignUi();
     }
 
-    // Load initial leaderboard snapshot & subscribe to live WebSocket updates
-    const [scoreSnap, speedSnap] = await Promise.all([
-      this.client.fetchLeaderboard("score"),
-      this.client.fetchLeaderboard("speed"),
+    // Load initial leaderboard snapshots & subscribe to live updates
+    const [scoreRes, speedRes] = await Promise.all([
+      this.client.fetchLeaderboardResult("score"),
+      this.client.fetchLeaderboardResult("speed"),
     ]);
-    if (scoreSnap) this.boards.score = scoreSnap;
-    if (speedSnap) this.boards.speed = speedSnap;
+
+    if (scoreRes.ok) {
+      this.boards.score = scoreRes.snapshot;
+    } else {
+      this.boards.score = null;
+    }
+    if (speedRes.ok) {
+      this.boards.speed = speedRes.snapshot;
+    } else {
+      this.boards.speed = null;
+    }
+
+    const activeRes = this.activeSort === "speed" ? speedRes : scoreRes;
+    if (activeRes.ok) {
+      this.boardError = null;
+      this.boardErrorCode = null;
+    } else {
+      this.boardError = activeRes.error;
+      this.boardErrorCode = activeRes.code;
+    }
     this.renderLeaderboard();
 
     this.client.connectRealtime(
@@ -188,6 +219,13 @@ export class LeaderboardUiController {
       (connected) => {
         this.isConnected = connected;
         this.updateLeaderboardMeta();
+      },
+      (code, error) => {
+        this.boards.score = null;
+        this.boards.speed = null;
+        this.boardErrorCode = code;
+        this.boardError = error;
+        this.renderLeaderboard();
       }
     );
   }
@@ -212,6 +250,17 @@ export class LeaderboardUiController {
         this.applyPlayer(res.player);
         this.closeLeaderboard(true);
         this.callbacks.onStartFlight(mode);
+        return;
+      }
+      if (isServiceErrorCode(res.code)) {
+        this.boardErrorCode = res.code;
+        this.boardError = res.error || "Global leaderboard is currently unavailable.";
+        this.renderServiceErrorWithPlayAction(
+          this.titleCallsignStatus,
+          this.titleCallsignSuggestions,
+          this.boardError,
+          mode
+        );
         return;
       }
       this.renderStatus(
@@ -240,7 +289,7 @@ export class LeaderboardUiController {
   }
 
   /**
-   * Submits completed run to SQLite and populates the post-game leaderboard prompt.
+   * Submits completed run to Turso and populates the post-game leaderboard prompt.
    */
   public async handleRunFinished(summary: RunSummary): Promise<void> {
     this.pendingOutcomeSummary = summary;
@@ -254,25 +303,33 @@ export class LeaderboardUiController {
         if (claimed.ok && claimed.player) {
           this.applyPlayer(claimed.player);
           knownUsername = claimed.player.username;
+        } else if (isServiceErrorCode(claimed.code)) {
+          this.boardErrorCode = claimed.code;
+          this.boardError = claimed.error || "Global leaderboard is currently unavailable.";
         }
       }
     }
 
     if (!knownUsername) {
       this.outcomeRankStrip.classList.add("is-visible");
-      this.outcomeRankText.textContent = "Enter a username to post this score to the live leaderboard.";
-      this.outcomeQuickClaim.classList.add("is-visible");
-      this.outcomeClaimInput.value = this.titleCallsignInput.value.trim();
+      if (this.boardError) {
+        this.outcomeQuickClaim.classList.remove("is-visible");
+        this.outcomeRankText.textContent = `Score not posted — ${this.boardError}`;
+      } else {
+        this.outcomeRankText.textContent = "Enter a username to post this score to the live leaderboard.";
+        this.outcomeQuickClaim.classList.add("is-visible");
+        this.outcomeClaimInput.value = this.titleCallsignInput.value.trim();
+      }
       return;
     }
 
     this.outcomeQuickClaim.classList.remove("is-visible");
     this.outcomeRankStrip.classList.add("is-visible");
-    this.outcomeRankText.textContent = "Syncing flight score to leaderboard...";
+    this.outcomeRankText.textContent = "Syncing flight score to global leaderboard...";
 
     let result = await this.client.submitRun(summary, knownUsername);
 
-    // If serverless storage lost the player row mid-flight, transparently re-claim & retry once
+    // If the player row was missing on the database, transparently re-claim & retry once
     if (!result.ok && result.code === "NO_PLAYER") {
       const reclaimed = await this.client.claimUsername(knownUsername);
       if (reclaimed.ok && reclaimed.player) {
@@ -331,6 +388,15 @@ export class LeaderboardUiController {
     this.callsignStatus.textContent = "";
     this.callsignStatus.className = "callsign-status";
     this.callsignSuggestions.textContent = "";
+
+    if (launchModeAfterClaim && this.boardError) {
+      this.renderServiceErrorWithPlayAction(
+        this.callsignStatus,
+        this.callsignSuggestions,
+        this.boardError,
+        launchModeAfterClaim
+      );
+    }
 
     window.setTimeout(() => {
       this.callsignInput.focus();
@@ -444,6 +510,19 @@ export class LeaderboardUiController {
       this.btnCallsignSubmit.disabled = false;
 
       if (!res.ok || !res.player) {
+        if (isServiceErrorCode(res.code)) {
+          this.boardErrorCode = res.code;
+          this.boardError = res.error || "Global leaderboard is currently unavailable.";
+          if (this.pendingStartMode) {
+            this.renderServiceErrorWithPlayAction(
+              this.callsignStatus,
+              this.callsignSuggestions,
+              this.boardError,
+              this.pendingStartMode
+            );
+            return;
+          }
+        }
         this.renderStatus(
           this.callsignStatus,
           this.callsignSuggestions,
@@ -538,12 +617,19 @@ export class LeaderboardUiController {
   }
 
   private async refreshActiveBoard(): Promise<void> {
-    const snap = await this.client.fetchLeaderboard(this.activeSort);
-    if (snap) {
-      this.boards[this.activeSort] = snap;
-      if (snap.viewer) {
-        this.applyPlayer(snap.viewer);
+    const res = await this.client.fetchLeaderboardResult(this.activeSort);
+    if (res.ok) {
+      this.boardError = null;
+      this.boardErrorCode = null;
+      this.boards[this.activeSort] = res.snapshot;
+      if (res.snapshot.viewer) {
+        this.applyPlayer(res.snapshot.viewer);
       }
+      this.renderLeaderboard();
+    } else {
+      this.boards[this.activeSort] = null;
+      this.boardError = res.error;
+      this.boardErrorCode = res.code;
       this.renderLeaderboard();
     }
   }
@@ -617,6 +703,28 @@ export class LeaderboardUiController {
     }
   }
 
+  private renderServiceErrorWithPlayAction(
+    statusEl: HTMLElement,
+    suggestionsEl: HTMLElement,
+    message: string,
+    mode: GameMode
+  ): void {
+    statusEl.textContent = message;
+    statusEl.className = "callsign-status is-error";
+    suggestionsEl.textContent = "";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "suggestion-btn";
+    btn.textContent = "Play Unranked Anyway";
+    btn.addEventListener("click", () => {
+      this.closeCallsignModal();
+      this.closeLeaderboard(true);
+      this.callbacks.onStartFlight(mode);
+    });
+    suggestionsEl.appendChild(btn);
+  }
+
   private applyPlayer(player: PlayerProfile): void {
     this.player = player;
     this.client.setCachedUsername(player.username);
@@ -642,9 +750,16 @@ export class LeaderboardUiController {
 
   private applyRunSubmitResult(res: SubmitRunResponse): void {
     if (!res.ok || !res.player) {
-      this.outcomeRankText.textContent = res.error || "Score saved locally.";
+      if (isServiceErrorCode(res.code)) {
+        this.boardErrorCode = res.code;
+        this.boardError = res.error || "Global leaderboard is temporarily unavailable.";
+      }
+      this.outcomeRankText.textContent = `Score not posted — ${res.error || "Global leaderboard is currently unavailable."}`;
       return;
     }
+
+    this.boardError = null;
+    this.boardErrorCode = null;
 
     this.applyPlayer(res.player);
     const rankStr = res.rank ? `RANK #${res.rank}` : "RANKED";
@@ -671,6 +786,8 @@ export class LeaderboardUiController {
       };
     };
 
+    this.boardError = null;
+    this.boardErrorCode = null;
     this.boards.score = tagMine(ev.boards.score);
     this.boards.speed = tagMine(ev.boards.speed);
 
@@ -711,6 +828,15 @@ export class LeaderboardUiController {
   }
 
   private updateLeaderboardMeta(): void {
+    if (this.boardError) {
+      this.lbMetaLine.textContent =
+        this.boardErrorCode === "DB_NOT_CONFIGURED"
+          ? "Database Not Connected"
+          : "Leaderboard Unavailable";
+      this.lbMetaLine.classList.add("is-error");
+      return;
+    }
+    this.lbMetaLine.classList.remove("is-error");
     const snap = this.boards[this.activeSort];
     const count = snap?.totalPilots ?? 0;
     const playerWord = count === 1 ? "Player" : "Players";
@@ -767,6 +893,37 @@ export class LeaderboardUiController {
     const snap = this.boards[this.activeSort];
     this.lbPodium.textContent = "";
     this.lbTableBody.textContent = "";
+
+    if (this.boardError) {
+      this.lbEmptyState.textContent = "";
+      this.lbEmptyState.classList.add("is-visible", "is-error");
+
+      const title = document.createElement("div");
+      title.className = "lb-error-title";
+      title.textContent =
+        this.boardErrorCode === "DB_NOT_CONFIGURED"
+          ? "Global Leaderboard Not Connected"
+          : "Leaderboard Temporarily Unavailable";
+
+      const detail = document.createElement("p");
+      detail.className = "lb-error-detail";
+      detail.textContent = this.boardError;
+
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "lb-retry-btn";
+      retryBtn.textContent = "Retry Connection";
+      retryBtn.addEventListener("click", () => {
+        retryBtn.disabled = true;
+        retryBtn.textContent = "Checking...";
+        void this.refreshActiveBoard();
+      });
+
+      this.lbEmptyState.append(title, detail, retryBtn);
+      return;
+    }
+
+    this.lbEmptyState.classList.remove("is-error");
 
     if (!snap || snap.entries.length === 0) {
       this.lbEmptyState.classList.add("is-visible");

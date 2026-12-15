@@ -1,25 +1,30 @@
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import type { DatabaseSync as NodeDatabaseSync } from "node:sqlite";
-
-type DatabaseSyncCtor = new (location: string) => NodeDatabaseSync;
-
-function loadSqliteCtor(): DatabaseSyncCtor | null {
-  try {
-    const req = createRequire(import.meta.url);
-    const mod = req("node:sqlite") as { DatabaseSync?: DatabaseSyncCtor };
-    return typeof mod?.DatabaseSync === "function" ? mod.DatabaseSync : null;
-  } catch {
-    return null;
-  }
-}
+import { createClient, type Client as LibsqlClient, type InValue } from "@libsql/client/http";
 
 export type LeaderboardSort = "score" | "speed";
 export type PersistedOutcome = "victory" | "defeat";
 export type PersistedMode = "quest" | "freeflight";
+export type StorageMode = "turso" | "sqlite-test" | "unconfigured";
+
+export class DatabaseConfigError extends Error {
+  public readonly code = "DB_NOT_CONFIGURED" as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "DatabaseConfigError";
+  }
+}
+
+export class DatabaseUnavailableError extends Error {
+  public readonly code = "DB_UNAVAILABLE" as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "DatabaseUnavailableError";
+  }
+}
 
 export interface PlayerProfile {
   id: number;
@@ -59,7 +64,7 @@ export interface LeaderboardSnapshot {
 
 export interface ClaimResult {
   ok: boolean;
-  code?: "INVALID" | "TAKEN" | "INVALID_DEVICE";
+  code?: "INVALID" | "TAKEN" | "INVALID_DEVICE" | "DB_NOT_CONFIGURED" | "DB_UNAVAILABLE";
   error?: string;
   suggestions?: string[];
   player?: PlayerProfile;
@@ -80,7 +85,7 @@ export interface SubmitRunPayload {
 
 export interface SubmitRunResult {
   ok: boolean;
-  code?: "NO_PLAYER" | "INVALID_DEVICE" | "INVALID_PAYLOAD";
+  code?: "NO_PLAYER" | "INVALID_DEVICE" | "INVALID_PAYLOAD" | "DB_NOT_CONFIGURED" | "DB_UNAVAILABLE";
   error?: string;
   player?: PlayerProfile;
   rank?: number;
@@ -101,6 +106,231 @@ interface PlayerRow {
   wins: number;
   total_runs: number;
   updated_at: number;
+}
+
+type SqlArg = string | number | null;
+
+interface SqlTx {
+  queryOne(sql: string, args?: SqlArg[]): Promise<Record<string, unknown> | null>;
+  queryAll(sql: string, args?: SqlArg[]): Promise<Record<string, unknown>[]>;
+  run(sql: string, args?: SqlArg[]): Promise<{ lastInsertRowid: number }>;
+}
+
+interface SqlDriver extends SqlTx {
+  readonly kind: "turso" | "sqlite-test";
+  initSchema(statements: string[]): Promise<void>;
+  transaction<T>(fn: (tx: SqlTx) => Promise<T>): Promise<T>;
+  close(): void;
+}
+
+type DatabaseSyncCtor = new (location: string) => NodeDatabaseSync;
+
+function loadSqliteCtor(): DatabaseSyncCtor | null {
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req("node:sqlite") as { DatabaseSync?: DatabaseSyncCtor };
+    return typeof mod?.DatabaseSync === "function" ? mod.DatabaseSync : null;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeTursoUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const normalized = trimmed.startsWith("libsql://")
+    ? `https://${trimmed.slice("libsql://".length)}`
+    : trimmed;
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol === "https:") {
+      return parsed.toString().replace(/\/+$/, "");
+    }
+    if (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    ) {
+      return parsed.toString().replace(/\/+$/, "");
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isLocalhostUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
+function isUniqueConstraintError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return msg.includes("UNIQUE") || msg.includes("SQLITE_CONSTRAINT");
+}
+
+function toUnavailableError(err: unknown): DatabaseUnavailableError {
+  if (err instanceof DatabaseUnavailableError) return err;
+  return new DatabaseUnavailableError(
+    "Global leaderboard database is temporarily unreachable. Please try again in a moment."
+  );
+}
+
+const TURSO_FETCH_TIMEOUT_MS = 10_000;
+
+function fetchWithTimeout(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TURSO_FETCH_TIMEOUT_MS);
+  const existingSignal = init?.signal;
+  if (existingSignal) {
+    if (existingSignal.aborted) {
+      controller.abort();
+    } else {
+      existingSignal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+  }
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => {
+    clearTimeout(timer);
+  });
+}
+
+function createTursoDriver(url: string, authToken?: string): SqlDriver {
+  const client: LibsqlClient = createClient({
+    url,
+    authToken: authToken?.trim() || undefined,
+    fetch: fetchWithTimeout as unknown as typeof fetch,
+  });
+
+  const toRecord = (row: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      out[k] = typeof v === "bigint" ? Number(v) : v;
+    }
+    return out;
+  };
+
+  const runGuarded = async <T>(op: () => Promise<T>): Promise<T> => {
+    try {
+      return await op();
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw err;
+      }
+      throw toUnavailableError(err);
+    }
+  };
+
+  const wrapExecutor = (exec: Pick<LibsqlClient, "execute">): SqlTx => ({
+    async queryOne(sql: string, args: SqlArg[] = []) {
+      const res = await runGuarded(() => exec.execute({ sql, args: args as InValue[] }));
+      if (!res.rows || res.rows.length === 0) return null;
+      return toRecord(res.rows[0] as unknown as Record<string, unknown>);
+    },
+    async queryAll(sql: string, args: SqlArg[] = []) {
+      const res = await runGuarded(() => exec.execute({ sql, args: args as InValue[] }));
+      return (res.rows ?? []).map((r) => toRecord(r as unknown as Record<string, unknown>));
+    },
+    async run(sql: string, args: SqlArg[] = []) {
+      const res = await runGuarded(() => exec.execute({ sql, args: args as InValue[] }));
+      return {
+        lastInsertRowid: res.lastInsertRowid !== undefined ? Number(res.lastInsertRowid) : 0,
+      };
+    },
+  });
+
+  const rootExec = wrapExecutor(client);
+
+  return {
+    kind: "turso",
+    ...rootExec,
+    async initSchema(statements: string[]) {
+      await runGuarded(() =>
+        client.batch(
+          statements.map((sql) => ({ sql, args: [] })),
+          "write"
+        )
+      );
+    },
+    async transaction<T>(fn: (tx: SqlTx) => Promise<T>): Promise<T> {
+      const tx = await runGuarded(() => client.transaction("write"));
+      try {
+        const result = await fn(wrapExecutor(tx));
+        await runGuarded(() => tx.commit());
+        return result;
+      } catch (err) {
+        try {
+          await tx.rollback();
+        } catch {
+          // Ignore secondary rollback errors
+        }
+        if (
+          err instanceof DatabaseConfigError ||
+          err instanceof DatabaseUnavailableError ||
+          isUniqueConstraintError(err)
+        ) {
+          throw err;
+        }
+        throw toUnavailableError(err);
+      } finally {
+        tx.close();
+      }
+    },
+    close() {
+      client.close();
+    },
+  };
+}
+
+/**
+ * In-memory SQLite driver used exclusively when unit tests pass `":memory:"`.
+ * Never used as a runtime fallback.
+ */
+function createTestSqliteDriver(db: NodeDatabaseSync): SqlDriver {
+  const txImpl: SqlTx = {
+    async queryOne(sql: string, args: SqlArg[] = []) {
+      const row = db.prepare(sql).get(...args) as Record<string, unknown> | undefined;
+      return row ?? null;
+    },
+    async queryAll(sql: string, args: SqlArg[] = []) {
+      return db.prepare(sql).all(...args) as unknown as Record<string, unknown>[];
+    },
+    async run(sql: string, args: SqlArg[] = []) {
+      const res = db.prepare(sql).run(...args);
+      return { lastInsertRowid: Number(res.lastInsertRowid ?? 0) };
+    },
+  };
+
+  return {
+    kind: "sqlite-test",
+    ...txImpl,
+    async initSchema(statements: string[]) {
+      db.exec("PRAGMA foreign_keys = ON;");
+      for (const stmt of statements) {
+        db.exec(stmt);
+      }
+    },
+    async transaction<T>(fn: (tx: SqlTx) => Promise<T>): Promise<T> {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = await fn(txImpl);
+        db.exec("COMMIT");
+        return result;
+      } catch (err) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback error if transaction already ended
+        }
+        throw err;
+      }
+    },
+    close() {
+      db.close();
+    },
+  };
 }
 
 const USERNAME_MIN_LEN = 2;
@@ -158,307 +388,190 @@ function clampFloat(value: unknown, min: number, max: number, fallback = min): n
   return Math.max(min, Math.min(max, n));
 }
 
-const HOUSE_ACES: Array<{
-  seedKey: string;
-  username: string;
-  bestScore: number;
-  bestTimeSec: number | null;
-  bestCombo: number;
-  bestRelays: number;
-  bestOutcome: "victory" | "defeat";
-  wins: number;
-  totalRuns: number;
-  offsetMs: number;
-}> = [
-  {
-    seedKey: "house_ace_solaris_v1_0001",
-    username: "SOLARIS",
-    bestScore: 3850,
-    bestTimeSec: 108.4,
-    bestCombo: 7,
-    bestRelays: 6,
-    bestOutcome: "victory",
-    wins: 3,
-    totalRuns: 5,
-    offsetMs: 420_000,
-  },
-  {
-    seedKey: "house_ace_vanguard_v1_0002",
-    username: "VANGUARD",
-    bestScore: 2940,
-    bestTimeSec: 124.2,
-    bestCombo: 5,
-    bestRelays: 6,
-    bestOutcome: "victory",
-    wins: 2,
-    totalRuns: 4,
-    offsetMs: 360_000,
-  },
-  {
-    seedKey: "house_ace_kestrel_v1_0003",
-    username: "KESTREL",
-    bestScore: 2180,
-    bestTimeSec: null,
-    bestCombo: 4,
-    bestRelays: 5,
-    bestOutcome: "defeat",
-    wins: 0,
-    totalRuns: 3,
-    offsetMs: 300_000,
-  },
-  {
-    seedKey: "house_ace_zephyr_v1_0004",
-    username: "ZEPHYR",
-    bestScore: 1620,
-    bestTimeSec: null,
-    bestCombo: 3,
-    bestRelays: 4,
-    bestOutcome: "defeat",
-    wins: 0,
-    totalRuns: 2,
-    offsetMs: 240_000,
-  },
-  {
-    seedKey: "house_ace_orion_v1_0005",
-    username: "ORION",
-    bestScore: 1150,
-    bestTimeSec: null,
-    bestCombo: 2,
-    bestRelays: 3,
-    bestOutcome: "defeat",
-    wins: 0,
-    totalRuns: 2,
-    offsetMs: 180_000,
-  },
+function parsePlayerRow(raw: Record<string, unknown> | null): PlayerRow | null {
+  if (!raw) return null;
+  return {
+    id: Number(raw.id),
+    username: String(raw.username),
+    best_score: Number(raw.best_score ?? 0),
+    best_time_sec:
+      raw.best_time_sec === null || raw.best_time_sec === undefined
+        ? null
+        : Number(raw.best_time_sec),
+    best_combo: Number(raw.best_combo ?? 1),
+    best_relays: Number(raw.best_relays ?? 0),
+    best_outcome:
+      raw.best_outcome === "victory" || raw.best_outcome === "defeat"
+        ? raw.best_outcome
+        : "none",
+    wins: Number(raw.wins ?? 0),
+    total_runs: Number(raw.total_runs ?? 0),
+    updated_at: Number(raw.updated_at ?? 0),
+  };
+}
+
+const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS players (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_hash TEXT UNIQUE NOT NULL,
+    username TEXT NOT NULL,
+    username_lower TEXT UNIQUE NOT NULL,
+    best_score INTEGER NOT NULL DEFAULT 0,
+    best_time_sec REAL,
+    best_combo INTEGER NOT NULL DEFAULT 1,
+    best_relays INTEGER NOT NULL DEFAULT 0,
+    best_outcome TEXT NOT NULL DEFAULT 'none',
+    wins INTEGER NOT NULL DEFAULT 0,
+    total_runs INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+    score INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    elapsed_sec REAL NOT NULL,
+    relays_claimed INTEGER NOT NULL,
+    cores_destroyed INTEGER NOT NULL,
+    max_combo INTEGER NOT NULL,
+    enemies_downed INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_players_rank_score
+    ON players (best_score DESC, COALESCE(best_time_sec, 999999) ASC, updated_at ASC)`,
+  `CREATE INDEX IF NOT EXISTS idx_players_rank_speed
+    ON players (wins DESC, COALESCE(best_time_sec, 999999) ASC, best_score DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_runs_player_time
+    ON runs (player_id, created_at DESC)`,
 ];
 
+export interface SunwingDatabaseOptions {
+  tursoUrl?: string;
+  tursoAuthToken?: string;
+}
+
 export class SunwingDatabase {
-  private readonly db: NodeDatabaseSync | null;
-  private readonly memPlayers = new Map<string, PlayerRow>();
-  private nextMemId = 1;
+  public readonly storageMode: StorageMode;
+  private readonly driver: SqlDriver | null;
+  private readonly configError: DatabaseConfigError | null = null;
+  private readyPromise: Promise<void> | null = null;
 
-  constructor(dbPath?: string, seedHouseAces = true) {
-    const defaultPath = process.env.SUNWING_DB_PATH
-      ? path.resolve(process.env.SUNWING_DB_PATH)
-      : process.env.VERCEL
-        ? path.join(tmpdir(), "sunwing-data", "sunwing.db")
-        : path.resolve(process.cwd(), "data", "sunwing.db");
-
-    const requestedPath = dbPath ?? defaultPath;
-    this.db = this.openWritableDatabase(requestedPath);
-    if (this.db) {
-      this.initSchema();
-      if (seedHouseAces) {
-        this.seedInitialAcesIfEmpty();
+  constructor(locationOrOptions?: string | SunwingDatabaseOptions) {
+    // Allow explicit ":memory:" ONLY for deterministic unit tests
+    if (locationOrOptions === ":memory:") {
+      const DatabaseSyncCtor = loadSqliteCtor();
+      if (!DatabaseSyncCtor) {
+        this.driver = null;
+        this.storageMode = "unconfigured";
+        this.configError = new DatabaseConfigError(
+          "In-memory SQLite test runtime is not available in this Node version."
+        );
+        return;
       }
-    } else if (seedHouseAces) {
-      this.seedMemoryAces();
+      this.driver = createTestSqliteDriver(new DatabaseSyncCtor(":memory:"));
+      this.storageMode = "sqlite-test";
+      return;
     }
+
+    const opts: SunwingDatabaseOptions =
+      typeof locationOrOptions === "string"
+        ? { tursoUrl: locationOrOptions }
+        : (locationOrOptions ?? {});
+
+    const rawUrl = (opts.tursoUrl ?? process.env.TURSO_DATABASE_URL ?? "").trim();
+    const rawToken = (opts.tursoAuthToken ?? process.env.TURSO_AUTH_TOKEN ?? "").trim();
+
+    if (!rawUrl) {
+      this.driver = null;
+      this.storageMode = "unconfigured";
+      this.configError = new DatabaseConfigError(
+        "Global leaderboard database is not connected yet. Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in your deployment environment variables."
+      );
+      return;
+    }
+
+    const normalizedUrl = normalizeTursoUrl(rawUrl);
+    if (!normalizedUrl) {
+      this.driver = null;
+      this.storageMode = "unconfigured";
+      this.configError = new DatabaseConfigError(
+        "TURSO_DATABASE_URL is invalid. Use your Turso libsql:// or https:// database URL."
+      );
+      return;
+    }
+
+    if (!isLocalhostUrl(normalizedUrl) && !rawToken) {
+      this.driver = null;
+      this.storageMode = "unconfigured";
+      this.configError = new DatabaseConfigError(
+        "TURSO_AUTH_TOKEN is missing. Add your Turso auth token in your deployment environment variables."
+      );
+      return;
+    }
+
+    this.driver = createTursoDriver(normalizedUrl, rawToken || undefined);
+    this.storageMode = "turso";
   }
 
-  private openWritableDatabase(requestedPath: string): NodeDatabaseSync | null {
-    const DatabaseSyncCtor = loadSqliteCtor();
-    if (!DatabaseSyncCtor) return null;
-    if (requestedPath === ":memory:") {
-      return new DatabaseSyncCtor(":memory:");
+  private requireDriver(): SqlDriver {
+    if (!this.driver) {
+      throw (
+        this.configError ??
+        new DatabaseConfigError(
+          "Global leaderboard database is not connected yet. Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in your deployment environment variables."
+        )
+      );
     }
-    try {
-      mkdirSync(path.dirname(requestedPath), { recursive: true });
-      return new DatabaseSyncCtor(requestedPath);
-    } catch {
-      const fallbackPath = path.join(tmpdir(), "sunwing-data", "sunwing.db");
-      try {
-        mkdirSync(path.dirname(fallbackPath), { recursive: true });
-        return new DatabaseSyncCtor(fallbackPath);
-      } catch {
-        try {
-          return new DatabaseSyncCtor(":memory:");
-        } catch {
-          return null;
-        }
-      }
-    }
+    return this.driver;
   }
 
-  private seedMemoryAces(): void {
-    const now = Date.now();
-    for (const ace of HOUSE_ACES) {
-      const ts = now - ace.offsetMs;
-      const hash = hashDeviceToken(ace.seedKey);
-      this.memPlayers.set(hash, {
-        id: this.nextMemId++,
-        username: ace.username,
-        best_score: ace.bestScore,
-        best_time_sec: ace.bestTimeSec,
-        best_combo: ace.bestCombo,
-        best_relays: ace.bestRelays,
-        best_outcome: ace.bestOutcome,
-        wins: ace.wins,
-        total_runs: ace.totalRuns,
-        updated_at: ts,
+  public async ensureReady(): Promise<void> {
+    const driver = this.requireDriver();
+    if (!this.readyPromise) {
+      this.readyPromise = driver.initSchema(SCHEMA_STATEMENTS).catch((err) => {
+        // Reset so subsequent requests retry after transient cold-start or outage
+        this.readyPromise = null;
+        throw err;
       });
     }
+    await this.readyPromise;
   }
 
   public close(): void {
-    this.db?.close();
+    this.driver?.close();
   }
 
-  private initSchema(): void {
-    if (!this.db) return;
-    this.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA foreign_keys = ON;
-
-      CREATE TABLE IF NOT EXISTS players (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        device_hash TEXT UNIQUE NOT NULL,
-        username TEXT NOT NULL,
-        username_lower TEXT UNIQUE NOT NULL,
-        best_score INTEGER NOT NULL DEFAULT 0,
-        best_time_sec REAL,
-        best_combo INTEGER NOT NULL DEFAULT 1,
-        best_relays INTEGER NOT NULL DEFAULT 0,
-        best_outcome TEXT NOT NULL DEFAULT 'none',
-        wins INTEGER NOT NULL DEFAULT 0,
-        total_runs INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS runs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
-        score INTEGER NOT NULL,
-        mode TEXT NOT NULL,
-        outcome TEXT NOT NULL,
-        elapsed_sec REAL NOT NULL,
-        relays_claimed INTEGER NOT NULL,
-        cores_destroyed INTEGER NOT NULL,
-        max_combo INTEGER NOT NULL,
-        enemies_downed INTEGER NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_players_rank_score
-        ON players (best_score DESC, COALESCE(best_time_sec, 999999) ASC, updated_at ASC);
-
-      CREATE INDEX IF NOT EXISTS idx_players_rank_speed
-        ON players (wins DESC, COALESCE(best_time_sec, 999999) ASC, best_score DESC);
-
-      CREATE INDEX IF NOT EXISTS idx_runs_player_time
-        ON runs (player_id, created_at DESC);
-    `);
-  }
-
-  private seedInitialAcesIfEmpty(): void {
-    if (!this.db) return;
-    const countRow = this.db.prepare("SELECT COUNT(*) AS cnt FROM players").get() as {
-      cnt: number;
-    };
-    if (countRow.cnt > 0) return;
-
-    const now = Date.now();
-    const insertPlayer = this.db.prepare(`
-      INSERT INTO players (
-        device_hash, username, username_lower, best_score, best_time_sec,
-        best_combo, best_relays, best_outcome, wins, total_runs, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const insertRun = this.db.prepare(`
-      INSERT INTO runs (
-        player_id, score, mode, outcome, elapsed_sec,
-        relays_claimed, cores_destroyed, max_combo, enemies_downed, created_at
-      ) VALUES (?, ?, 'quest', ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      for (const ace of HOUSE_ACES) {
-        const ts = now - ace.offsetMs;
-        const result = insertPlayer.run(
-          hashDeviceToken(ace.seedKey),
-          ace.username,
-          ace.username.toLowerCase(),
-          ace.bestScore,
-          ace.bestTimeSec,
-          ace.bestCombo,
-          ace.bestRelays,
-          ace.bestOutcome,
-          ace.wins,
-          ace.totalRuns,
-          ts,
-          ts
-        );
-        const playerId = Number(result.lastInsertRowid);
-        insertRun.run(
-          playerId,
-          ace.bestScore,
-          ace.bestOutcome,
-          ace.bestTimeSec ?? 78,
-          ace.bestRelays,
-          ace.bestOutcome === "victory" ? 3 : 0,
-          ace.bestCombo,
-          ace.bestOutcome === "victory" ? 8 : 4,
-          ts
-        );
-      }
-      this.db.exec("COMMIT");
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
-  }
-
-  private computeScoreRank(player: PlayerRow): number | null {
+  private async computeScoreRank(player: PlayerRow, tx?: SqlTx): Promise<number | null> {
     if (player.best_score <= 0) return null;
-    if (!this.db) {
-      let higher = 0;
-      const pTime = player.best_time_sec ?? 999999;
-      for (const other of this.memPlayers.values()) {
-        if (other.best_score <= 0) continue;
-        const oTime = other.best_time_sec ?? 999999;
-        if (
-          other.best_score > player.best_score ||
-          (other.best_score === player.best_score && oTime < pTime) ||
-          (other.best_score === player.best_score &&
-            oTime === pTime &&
-            other.updated_at < player.updated_at)
-        ) {
-          higher++;
-        }
-      }
-      return higher + 1;
-    }
-    const row = this.db
-      .prepare(
-        `
-        SELECT COUNT(*) + 1 AS rank_num
-        FROM players
-        WHERE best_score > 0
-          AND (
-            best_score > ?
-            OR (best_score = ? AND COALESCE(best_time_sec, 999999) < COALESCE(?, 999999))
-            OR (
-              best_score = ?
-              AND COALESCE(best_time_sec, 999999) = COALESCE(?, 999999)
-              AND updated_at < ?
-            )
-          )
-      `
-      )
-      .get(
+    const exec = tx ?? this.requireDriver();
+    const row = await exec.queryOne(
+      `SELECT COUNT(*) + 1 AS rank_num
+       FROM players
+       WHERE best_score > 0
+         AND (
+           best_score > ?
+           OR (best_score = ? AND COALESCE(best_time_sec, 999999) < COALESCE(?, 999999))
+           OR (
+             best_score = ?
+             AND COALESCE(best_time_sec, 999999) = COALESCE(?, 999999)
+             AND updated_at < ?
+           )
+         )`,
+      [
         player.best_score,
         player.best_score,
         player.best_time_sec,
         player.best_score,
         player.best_time_sec,
-        player.updated_at
-      ) as { rank_num: number };
-    return row.rank_num;
+        player.updated_at,
+      ]
+    );
+    return Number(row?.rank_num ?? 1);
   }
 
-  private toProfile(row: PlayerRow): PlayerProfile {
+  private async toProfile(row: PlayerRow, tx?: SqlTx): Promise<PlayerProfile> {
     return {
       id: row.id,
       username: row.username,
@@ -469,43 +582,34 @@ export class SunwingDatabase {
       bestOutcome: row.best_outcome,
       wins: row.wins,
       totalRuns: row.total_runs,
-      rank: this.computeScoreRank(row),
+      rank: await this.computeScoreRank(row, tx),
       updatedAt: row.updated_at,
     };
   }
 
-  private findPlayerByDeviceHash(deviceHash: string): PlayerRow | null {
-    if (!this.db) {
-      return this.memPlayers.get(deviceHash) ?? null;
-    }
-    const row = this.db
-      .prepare(
-        `
-        SELECT id, username, best_score, best_time_sec, best_combo,
-               best_relays, best_outcome, wins, total_runs, updated_at
-        FROM players
-        WHERE device_hash = ?
-      `
-      )
-      .get(deviceHash) as PlayerRow | undefined;
-    return row ?? null;
+  private async findPlayerByDeviceHash(deviceHash: string, tx?: SqlTx): Promise<PlayerRow | null> {
+    const exec = tx ?? this.requireDriver();
+    const raw = await exec.queryOne(
+      `SELECT id, username, best_score, best_time_sec, best_combo,
+              best_relays, best_outcome, wins, total_runs, updated_at
+       FROM players
+       WHERE device_hash = ?`,
+      [deviceHash]
+    );
+    return parsePlayerRow(raw);
   }
 
-  private findMemoryPlayerByUsernameLower(lower: string): PlayerRow | null {
-    for (const row of this.memPlayers.values()) {
-      if (row.username.toLowerCase() === lower) return row;
-    }
-    return null;
-  }
-
-  public getPlayerByDevice(rawToken: unknown): PlayerProfile | null {
+  public async getPlayerByDevice(rawToken: unknown): Promise<PlayerProfile | null> {
+    await this.ensureReady();
     const token = validateDeviceToken(rawToken);
     if (!token) return null;
-    const row = this.findPlayerByDeviceHash(hashDeviceToken(token));
+    const row = await this.findPlayerByDeviceHash(hashDeviceToken(token));
     return row ? this.toProfile(row) : null;
   }
 
-  public suggestAvailableUsernames(baseName: string, count = 3): string[] {
+  public async suggestAvailableUsernames(baseName: string, count = 3): Promise<string[]> {
+    await this.ensureReady();
+    const driver = this.requireDriver();
     const cleanBase = baseName
       .replace(/[^A-Za-z0-9_-]/g, "")
       .slice(0, Math.max(2, USERNAME_MAX_LEN - 4));
@@ -521,38 +625,52 @@ export class SunwingDatabase {
       `${root}_77`.slice(0, USERNAME_MAX_LEN),
     ];
 
-    const checkStmt = this.db
-      ? this.db.prepare("SELECT 1 AS exists_flag FROM players WHERE username_lower = ?")
-      : null;
-    const available: string[] = [];
+    const validCandidates: Array<{ normalized: string; lower: string }> = [];
     const seen = new Set<string>();
-
     for (const candidate of candidates) {
-      if (available.length >= count) break;
       const lower = candidate.toLowerCase();
       if (seen.has(lower)) continue;
       seen.add(lower);
       const valid = validateUsername(candidate);
-      if (!valid.ok) continue;
-      const hit = checkStmt ? checkStmt.get(lower) : this.findMemoryPlayerByUsernameLower(lower);
-      if (!hit) {
-        available.push(valid.normalized);
+      if (valid.ok) {
+        validCandidates.push({ normalized: valid.normalized, lower });
+      }
+    }
+    if (validCandidates.length === 0) return [];
+
+    const placeholders = validCandidates.map(() => "?").join(", ");
+    const rows = await driver.queryAll(
+      `SELECT username_lower FROM players WHERE username_lower IN (${placeholders})`,
+      validCandidates.map((c) => c.lower)
+    );
+    const taken = new Set<string>();
+    for (const r of rows) {
+      if (typeof r.username_lower === "string") taken.add(r.username_lower);
+    }
+
+    const available: string[] = [];
+    for (const c of validCandidates) {
+      if (available.length >= count) break;
+      if (!taken.has(c.lower)) {
+        available.push(c.normalized);
       }
     }
     return available;
   }
 
-  public checkUsernameAvailability(
+  public async checkUsernameAvailability(
     rawUsername: unknown,
     rawToken?: unknown
-  ): {
+  ): Promise<{
     ok: boolean;
     available: boolean;
     ownedBySelf: boolean;
     normalized: string;
     error?: string;
     suggestions?: string[];
-  } {
+  }> {
+    await this.ensureReady();
+    const driver = this.requireDriver();
     const v = validateUsername(rawUsername);
     if (!v.ok) {
       return {
@@ -565,13 +683,12 @@ export class SunwingDatabase {
     }
 
     const token = validateDeviceToken(rawToken);
-    const selfRow = token ? this.findPlayerByDeviceHash(hashDeviceToken(token)) : null;
+    const selfRow = token ? await this.findPlayerByDeviceHash(hashDeviceToken(token)) : null;
 
-    const existing = this.db
-      ? (this.db
-          .prepare("SELECT id FROM players WHERE username_lower = ?")
-          .get(v.normalized.toLowerCase()) as { id: number } | undefined)
-      : (this.findMemoryPlayerByUsernameLower(v.normalized.toLowerCase()) ?? undefined);
+    const existing = await driver.queryOne(
+      "SELECT id FROM players WHERE username_lower = ?",
+      [v.normalized.toLowerCase()]
+    );
 
     if (!existing) {
       return {
@@ -582,7 +699,7 @@ export class SunwingDatabase {
       };
     }
 
-    if (selfRow && existing.id === selfRow.id) {
+    if (selfRow && Number(existing.id) === selfRow.id) {
       return {
         ok: true,
         available: true,
@@ -597,11 +714,13 @@ export class SunwingDatabase {
       ownedBySelf: false,
       normalized: v.normalized,
       error: "That username is already taken — pick another.",
-      suggestions: this.suggestAvailableUsernames(v.normalized),
+      suggestions: await this.suggestAvailableUsernames(v.normalized),
     };
   }
 
-  public claimUsername(rawToken: unknown, rawUsername: unknown): ClaimResult {
+  public async claimUsername(rawToken: unknown, rawUsername: unknown): Promise<ClaimResult> {
+    await this.ensureReady();
+    const driver = this.requireDriver();
     const token = validateDeviceToken(rawToken);
     if (!token) {
       return { ok: false, code: "INVALID_DEVICE", error: "Invalid device identifier." };
@@ -615,109 +734,74 @@ export class SunwingDatabase {
     const lower = v.normalized.toLowerCase();
     const now = Date.now();
 
-    if (!this.db) {
-      const selfRow = this.memPlayers.get(deviceHash) ?? null;
-      const ownerRow = this.findMemoryPlayerByUsernameLower(lower);
-      if (ownerRow && (!selfRow || ownerRow.id !== selfRow.id)) {
-        return {
-          ok: false,
-          code: "TAKEN",
-          error: "That username is already taken — pick another.",
-          suggestions: this.suggestAvailableUsernames(v.normalized),
-        };
-      }
-      let changed = false;
-      if (selfRow) {
-        if (selfRow.username !== v.normalized) {
-          selfRow.username = v.normalized;
-          selfRow.updated_at = now;
-          changed = true;
-        }
-      } else {
-        this.memPlayers.set(deviceHash, {
-          id: this.nextMemId++,
-          username: v.normalized,
-          best_score: 0,
-          best_time_sec: null,
-          best_combo: 1,
-          best_relays: 0,
-          best_outcome: "none",
-          wins: 0,
-          total_runs: 0,
-          updated_at: now,
-        });
-        changed = true;
-      }
-      return {
-        ok: true,
-        player: this.toProfile(this.memPlayers.get(deviceHash)!),
-        changed,
-      };
-    }
-
-    this.db.exec("BEGIN IMMEDIATE");
     try {
-      const selfRow = this.findPlayerByDeviceHash(deviceHash);
-      const ownerRow = this.db
-        .prepare("SELECT id FROM players WHERE username_lower = ?")
-        .get(lower) as { id: number } | undefined;
+      const txResult = await driver.transaction(async (tx) => {
+        const selfRow = await this.findPlayerByDeviceHash(deviceHash, tx);
+        const ownerRow = await tx.queryOne("SELECT id FROM players WHERE username_lower = ?", [
+          lower,
+        ]);
 
-      if (ownerRow && (!selfRow || ownerRow.id !== selfRow.id)) {
-        this.db.exec("ROLLBACK");
+        if (ownerRow && (!selfRow || Number(ownerRow.id) !== selfRow.id)) {
+          return { taken: true as const };
+        }
+
+        let changed = false;
+        if (selfRow) {
+          if (selfRow.username !== v.normalized) {
+            await tx.run(
+              "UPDATE players SET username = ?, username_lower = ?, updated_at = ? WHERE id = ?",
+              [v.normalized, lower, now, selfRow.id]
+            );
+            changed = true;
+          }
+        } else {
+          await tx.run(
+            `INSERT INTO players (
+              device_hash, username, username_lower, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?)`,
+            [deviceHash, v.normalized, lower, now, now]
+          );
+          changed = true;
+        }
+
+        const updatedRow = (await this.findPlayerByDeviceHash(deviceHash, tx))!;
+        const profile = await this.toProfile(updatedRow, tx);
+        return { taken: false as const, player: profile, changed };
+      });
+
+      if (txResult.taken) {
         return {
           ok: false,
           code: "TAKEN",
           error: "That username is already taken — pick another.",
-          suggestions: this.suggestAvailableUsernames(v.normalized),
+          suggestions: await this.suggestAvailableUsernames(v.normalized),
         };
       }
 
-      let changed = false;
-      if (selfRow) {
-        if (selfRow.username !== v.normalized) {
-          this.db
-            .prepare(
-              "UPDATE players SET username = ?, username_lower = ?, updated_at = ? WHERE id = ?"
-            )
-            .run(v.normalized, lower, now, selfRow.id);
-          changed = true;
-        }
-      } else {
-        this.db
-          .prepare(
-            `
-            INSERT INTO players (
-              device_hash, username, username_lower, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?)
-          `
-          )
-          .run(deviceHash, v.normalized, lower, now, now);
-        changed = true;
-      }
-
-      const updatedRow = this.findPlayerByDeviceHash(deviceHash)!;
-      this.db.exec("COMMIT");
       return {
         ok: true,
-        player: this.toProfile(updatedRow),
-        changed,
+        player: txResult.player,
+        changed: txResult.changed,
       };
     } catch (err) {
-      this.db.exec("ROLLBACK");
-      const msg = err instanceof Error ? err.message : "";
-      if (msg.includes("UNIQUE")) {
+      if (isUniqueConstraintError(err)) {
         return {
           ok: false,
           code: "TAKEN",
           error: "That username is already taken — pick another.",
-          suggestions: this.suggestAvailableUsernames(v.normalized),
+          suggestions: await this.suggestAvailableUsernames(v.normalized),
         };
       }
       throw err;
     }
   }
 
-  public recordRun(rawToken: unknown, payload: Partial<SubmitRunPayload>): SubmitRunResult {
+  public async recordRun(
+    rawToken: unknown,
+    payload: Partial<SubmitRunPayload>
+  ): Promise<SubmitRunResult> {
+    await this.ensureReady();
+    const driver = this.requireDriver();
     const token = validateDeviceToken(rawToken);
     if (!token) {
       return { ok: false, code: "INVALID_DEVICE", error: "Invalid device identifier." };
@@ -737,107 +821,40 @@ export class SunwingDatabase {
     const enemiesDowned = clampInt(payload.enemiesDowned, 0, 500, 0);
     const now = Date.now();
 
-    if (!this.db) {
-      let playerRow = this.memPlayers.get(deviceHash) ?? null;
-      if (!playerRow && typeof payload.username === "string" && payload.username.trim().length > 0) {
-        const v = validateUsername(payload.username);
-        if (v.ok && !this.findMemoryPlayerByUsernameLower(v.normalized.toLowerCase())) {
-          playerRow = {
-            id: this.nextMemId++,
-            username: v.normalized,
-            best_score: 0,
-            best_time_sec: null,
-            best_combo: 1,
-            best_relays: 0,
-            best_outcome: "none",
-            wins: 0,
-            total_runs: 0,
-            updated_at: now,
-          };
-          this.memPlayers.set(deviceHash, playerRow);
-        }
-      }
-      if (!playerRow) {
-        return {
-          ok: false,
-          code: "NO_PLAYER",
-          error: "Set a username first to post to the leaderboard.",
-        };
-      }
-      const isNewBest = score > playerRow.best_score;
-      playerRow.best_score = Math.max(playerRow.best_score, score);
-      playerRow.best_combo = Math.max(playerRow.best_combo, maxCombo);
-      playerRow.best_relays = Math.max(playerRow.best_relays, relaysClaimed);
-      playerRow.wins += outcome === "victory" ? 1 : 0;
-      playerRow.total_runs += 1;
-      playerRow.best_outcome = playerRow.wins > 0 ? "victory" : "defeat";
-      if (outcome === "victory") {
-        playerRow.best_time_sec =
-          playerRow.best_time_sec === null
-            ? elapsedSec
-            : Math.min(playerRow.best_time_sec, elapsedSec);
-      }
-      playerRow.updated_at = now;
-
-      const profile = this.toProfile(playerRow);
-      const ranked = [...this.memPlayers.values()].filter((p) => p.best_score > 0);
-      const above = ranked
-        .filter((p) => p.best_score > playerRow!.best_score)
-        .sort((a, b) => a.best_score - b.best_score || b.updated_at - a.updated_at)[0];
-      return {
-        ok: true,
-        player: profile,
-        rank: profile.rank ?? undefined,
-        totalPilots: ranked.length,
-        isNewBest,
-        pointsToNextRank: above ? Math.max(1, above.best_score - playerRow.best_score) : null,
-        nextPilotName: above ? above.username : null,
-      };
-    }
-
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      let playerRow = this.findPlayerByDeviceHash(deviceHash);
+    return driver.transaction(async (tx) => {
+      let playerRow = await this.findPlayerByDeviceHash(deviceHash, tx);
       if (!playerRow && typeof payload.username === "string" && payload.username.trim().length > 0) {
         const v = validateUsername(payload.username);
         if (v.ok) {
           const lower = v.normalized.toLowerCase();
-          const ownerRow = this.db
-            .prepare("SELECT id FROM players WHERE username_lower = ?")
-            .get(lower) as { id: number } | undefined;
+          const ownerRow = await tx.queryOne("SELECT id FROM players WHERE username_lower = ?", [
+            lower,
+          ]);
           if (!ownerRow) {
-            this.db
-              .prepare(
-                `
-                INSERT INTO players (device_hash, username, username_lower, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-              `
-              )
-              .run(deviceHash, v.normalized, lower, now, now);
-            playerRow = this.findPlayerByDeviceHash(deviceHash);
+            await tx.run(
+              `INSERT INTO players (device_hash, username, username_lower, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?)`,
+              [deviceHash, v.normalized, lower, now, now]
+            );
+            playerRow = await this.findPlayerByDeviceHash(deviceHash, tx);
           }
         }
       }
 
       if (!playerRow) {
-        this.db.exec("ROLLBACK");
         return {
           ok: false,
-          code: "NO_PLAYER",
+          code: "NO_PLAYER" as const,
           error: "Set a username first to post to the leaderboard.",
         };
       }
 
-      this.db
-        .prepare(
-          `
-          INSERT INTO runs (
-            player_id, score, mode, outcome, elapsed_sec,
-            relays_claimed, cores_destroyed, max_combo, enemies_downed, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `
-        )
-        .run(
+      await tx.run(
+        `INSERT INTO runs (
+          player_id, score, mode, outcome, elapsed_sec,
+          relays_claimed, cores_destroyed, max_combo, enemies_downed, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
           playerRow.id,
           score,
           mode,
@@ -847,8 +864,9 @@ export class SunwingDatabase {
           coresDestroyed,
           maxCombo,
           enemiesDowned,
-          now
-        );
+          now,
+        ]
+      );
 
       const isNewBest = score > playerRow.best_score;
       const nextBestScore = Math.max(playerRow.best_score, score);
@@ -866,22 +884,18 @@ export class SunwingDatabase {
             : Math.min(playerRow.best_time_sec, elapsedSec);
       }
 
-      this.db
-        .prepare(
-          `
-          UPDATE players
-          SET best_score = ?,
-              best_time_sec = ?,
-              best_combo = ?,
-              best_relays = ?,
-              best_outcome = ?,
-              wins = ?,
-              total_runs = ?,
-              updated_at = ?
-          WHERE id = ?
-        `
-        )
-        .run(
+      await tx.run(
+        `UPDATE players
+         SET best_score = ?,
+             best_time_sec = ?,
+             best_combo = ?,
+             best_relays = ?,
+             best_outcome = ?,
+             wins = ?,
+             total_runs = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        [
           nextBestScore,
           nextBestTime,
           nextBestCombo,
@@ -890,103 +904,69 @@ export class SunwingDatabase {
           nextWins,
           nextTotalRuns,
           now,
-          playerRow.id
-        );
+          playerRow.id,
+        ]
+      );
 
-      const updatedRow = this.findPlayerByDeviceHash(deviceHash)!;
-      const profile = this.toProfile(updatedRow);
-      const totalRow = this.db
-        .prepare("SELECT COUNT(*) AS cnt FROM players WHERE best_score > 0")
-        .get() as { cnt: number };
-
-      // Find the next pilot directly above this player so we can show motivating gap!
-      const aboveRow = this.db
-        .prepare(
-          `
-          SELECT username, best_score
-          FROM players
-          WHERE best_score > ?
-          ORDER BY best_score ASC, updated_at DESC
-          LIMIT 1
-        `
-        )
-        .get(updatedRow.best_score) as { username: string; best_score: number } | undefined;
-
-      this.db.exec("COMMIT");
+      const updatedRow = (await this.findPlayerByDeviceHash(deviceHash, tx))!;
+      const profile = await this.toProfile(updatedRow, tx);
+      const totalRow = await tx.queryOne("SELECT COUNT(*) AS cnt FROM players WHERE best_score > 0");
+      const aboveRow = await tx.queryOne(
+        `SELECT username, best_score
+         FROM players
+         WHERE best_score > ?
+         ORDER BY best_score ASC, updated_at DESC
+         LIMIT 1`,
+        [updatedRow.best_score]
+      );
 
       return {
         ok: true,
         player: profile,
         rank: profile.rank ?? undefined,
-        totalPilots: totalRow.cnt,
+        totalPilots: Number(totalRow?.cnt ?? 0),
         isNewBest,
-        pointsToNextRank: aboveRow ? Math.max(1, aboveRow.best_score - updatedRow.best_score) : null,
-        nextPilotName: aboveRow ? aboveRow.username : null,
+        pointsToNextRank: aboveRow
+          ? Math.max(1, Number(aboveRow.best_score) - updatedRow.best_score)
+          : null,
+        nextPilotName: aboveRow ? String(aboveRow.username) : null,
       };
-    } catch (err) {
-      this.db.exec("ROLLBACK");
-      throw err;
-    }
+    });
   }
 
-  public getLeaderboard(
+  public async getLeaderboard(
     sort: LeaderboardSort = "score",
     limit = 50,
     viewerRawToken?: unknown
-  ): LeaderboardSnapshot {
+  ): Promise<LeaderboardSnapshot> {
+    await this.ensureReady();
+    const driver = this.requireDriver();
     const safeLimit = clampInt(limit, 1, 100, 50);
     const token = validateDeviceToken(viewerRawToken);
-    const viewerRow = token ? this.findPlayerByDeviceHash(hashDeviceToken(token)) : null;
+    const viewerRow = token ? await this.findPlayerByDeviceHash(hashDeviceToken(token)) : null;
 
-    let rows: PlayerRow[];
-    let totalCount: number;
+    const whereClause =
+      sort === "speed" ? "WHERE wins > 0 AND best_time_sec IS NOT NULL" : "WHERE best_score > 0";
+    const orderClause =
+      sort === "speed"
+        ? "ORDER BY best_time_sec ASC, best_score DESC, updated_at ASC"
+        : "ORDER BY best_score DESC, COALESCE(best_time_sec, 999999) ASC, updated_at ASC";
 
-    if (!this.db) {
-      const filtered = [...this.memPlayers.values()].filter((p) =>
-        sort === "speed" ? p.wins > 0 && p.best_time_sec !== null : p.best_score > 0
-      );
-      filtered.sort((a, b) => {
-        if (sort === "speed") {
-          return (
-            (a.best_time_sec ?? 999999) - (b.best_time_sec ?? 999999) ||
-            b.best_score - a.best_score ||
-            a.updated_at - b.updated_at
-          );
-        }
-        return (
-          b.best_score - a.best_score ||
-          (a.best_time_sec ?? 999999) - (b.best_time_sec ?? 999999) ||
-          a.updated_at - b.updated_at
-        );
-      });
-      totalCount = filtered.length;
-      rows = filtered.slice(0, safeLimit);
-    } else {
-      const whereClause =
-        sort === "speed" ? "WHERE wins > 0 AND best_time_sec IS NOT NULL" : "WHERE best_score > 0";
-      const orderClause =
-        sort === "speed"
-          ? "ORDER BY best_time_sec ASC, best_score DESC, updated_at ASC"
-          : "ORDER BY best_score DESC, COALESCE(best_time_sec, 999999) ASC, updated_at ASC";
+    const [rawRows, totalRow] = await Promise.all([
+      driver.queryAll(
+        `SELECT id, username, best_score, best_time_sec, best_combo,
+                best_relays, best_outcome, wins, total_runs, updated_at
+         FROM players
+         ${whereClause}
+         ${orderClause}
+         LIMIT ?`,
+        [safeLimit]
+      ),
+      driver.queryOne(`SELECT COUNT(*) AS cnt FROM players ${whereClause}`),
+    ]);
 
-      rows = this.db
-        .prepare(
-          `
-        SELECT id, username, best_score, best_time_sec, best_combo,
-               best_relays, best_outcome, wins, total_runs, updated_at
-        FROM players
-        ${whereClause}
-        ${orderClause}
-        LIMIT ?
-      `
-        )
-        .all(safeLimit) as unknown as PlayerRow[];
-
-      const totalRow = this.db
-        .prepare(`SELECT COUNT(*) AS cnt FROM players ${whereClause}`)
-        .get() as { cnt: number };
-      totalCount = totalRow.cnt;
-    }
+    const rows = rawRows.map((r) => parsePlayerRow(r)!).filter(Boolean);
+    const totalCount = Number(totalRow?.cnt ?? 0);
 
     const entries: LeaderboardEntry[] = rows.map((row, idx) => ({
       rank: idx + 1,
@@ -1006,7 +986,7 @@ export class SunwingDatabase {
       sort,
       entries,
       totalPilots: totalCount,
-      viewer: viewerRow ? this.toProfile(viewerRow) : null,
+      viewer: viewerRow ? await this.toProfile(viewerRow) : null,
       updatedAt: Date.now(),
     };
   }
