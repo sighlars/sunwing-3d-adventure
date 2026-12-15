@@ -11,6 +11,7 @@ import {
 import { SunwingRenderer } from "./game/renderer";
 import { SunwingAudio } from "./game/audio";
 import { SunwingHud } from "./ui/hud";
+import { LeaderboardUiController } from "./ui/leaderboard";
 import type { GameMode } from "./game/types";
 
 const BEST_SCORE_STORAGE_KEY = "sunwing_best_score_v1";
@@ -133,10 +134,13 @@ function bootstrap(): void {
     }
   };
 
+  let lastSubmittedRunKey = "";
+
   const startGame = (mode: GameMode) => {
     audio.unlock();
     void requestMobileLandscape();
     clearHeldInputs();
+    lastSubmittedRunKey = "";
     resetRun(world, mode);
     renderer.snapCameraToGameplay(world);
     focusCanvas();
@@ -168,8 +172,31 @@ function bootstrap(): void {
     hud.sync(world);
   };
 
+  const leaderboardUi = new LeaderboardUiController({
+    onPlayerUpdated: (player) => {
+      if (player.bestScore > world.bestScore) {
+        world.bestScore = player.bestScore;
+        saveBestScore(player.bestScore);
+      }
+      hud.setPlayerRank(player.rank);
+      hud.sync(world);
+    },
+    onStartFlight: (mode) => startGame(mode),
+    onRouteChanged: (isLeaderboardOpen) => {
+      if (isLeaderboardOpen && world.gameState === "playing") {
+        pauseGame();
+      }
+      if (isLeaderboardOpen && world.gameState === "gameover") {
+        setGameState(world, "title");
+        hud.sync(world);
+      }
+    },
+  });
+
   const hud = new SunwingHud({
-    onStart: (mode) => startGame(mode),
+    onStart: (mode) => {
+      void leaderboardUi.ensureCallsignAndLaunch(mode);
+    },
     onResume: () => resumeGame(),
     onPause: () => pauseGame(),
     onRestart: () => startGame(world.mode),
@@ -184,14 +211,17 @@ function bootstrap(): void {
     },
   });
 
+  void leaderboardUi.init();
+
   // Keyboard Controls (WASD / Arrows Steer, Space/Shift Boost, F Fire, Q Barrel Roll, C Camera, M Mute, Esc/P Pause, R Restart)
   const onKeyDown = (ev: KeyboardEvent) => {
+    if (leaderboardUi.isBlockingGameHotkeys()) return;
     const code = ev.code;
 
     // Title screen Enter/Space start handshake
     if (world.gameState === "title" && (code === "Enter" || code === "Space")) {
       ev.preventDefault();
-      startGame("quest");
+      void leaderboardUi.ensureCallsignAndLaunch("quest");
       return;
     }
 
@@ -460,6 +490,14 @@ function bootstrap(): void {
     if (world.bestScore > lastSavedBest) {
       lastSavedBest = world.bestScore;
       saveBestScore(lastSavedBest);
+    }
+
+    if (world.gameState === "gameover" && world.runSummary) {
+      const runKey = `${world.runSummary.outcome}:${world.runSummary.score}:${world.runSummary.elapsedSec.toFixed(2)}`;
+      if (lastSubmittedRunKey !== runKey) {
+        lastSubmittedRunKey = runKey;
+        void leaderboardUi.handleRunFinished(world.runSummary);
+      }
     }
 
     renderer.scheduleNextFrame(tick);

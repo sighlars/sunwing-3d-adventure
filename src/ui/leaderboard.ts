@@ -1,0 +1,885 @@
+import {
+  LeaderboardClient,
+  generateFunCallsign,
+  type LeaderboardEntry,
+  type LeaderboardSnapshot,
+  type LeaderboardSort,
+  type PlayerProfile,
+  type RealtimeLeaderboardEvent,
+  type SubmitRunResponse,
+} from "../net/leaderboardClient";
+import type { GameMode, RunSummary } from "../game/types";
+
+export interface LeaderboardUiCallbacks {
+  onPlayerUpdated: (player: PlayerProfile) => void;
+  onStartFlight: (mode: GameMode) => void;
+  onRouteChanged: (isLeaderboardOpen: boolean) => void;
+}
+
+function formatTimeSec(sec: number | null): string {
+  if (sec === null || !Number.isFinite(sec)) return "—";
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, "0")}`;
+}
+
+/**
+ * Manages the frictionless device-synced Callsign UX, real-time `/leaderboard` page,
+ * and post-game leaderboard standing prompt. All dynamic strings use safe `textContent`.
+ */
+export class LeaderboardUiController {
+  private readonly client = new LeaderboardClient();
+  private player: PlayerProfile | null = null;
+  private activeSort: LeaderboardSort = "score";
+  private boards: Record<LeaderboardSort, LeaderboardSnapshot | null> = {
+    score: null,
+    speed: null,
+  };
+  private isLeaderboardOpen = false;
+  private isCallsignModalOpen = false;
+  private pendingStartMode: GameMode | null = null;
+  private pendingOutcomeSummary: RunSummary | null = null;
+  private lastFlashedPilot = "";
+  private flashTimer: number | null = null;
+  private liveBannerTimer: number | null = null;
+  private checkDebounceTimer: number | null = null;
+  private isConnected = false;
+
+  // Title controls
+  private readonly btnTitleCallsign: HTMLButtonElement;
+  private readonly titleCallsignLabel: HTMLElement;
+  private readonly btnOpenLeaderboard: HTMLButtonElement;
+  private readonly titleCallsignRow: HTMLElement;
+  private readonly titleCallsignInput: HTMLInputElement;
+  private readonly btnTitleRandom: HTMLButtonElement;
+  private readonly titleCallsignStatus: HTMLElement;
+  private readonly titleCallsignSuggestions: HTMLElement;
+
+  // Callsign modal
+  private readonly callsignModal: HTMLElement;
+  private readonly callsignModalTitle: HTMLElement;
+  private readonly callsignModalSub: HTMLElement;
+  private readonly callsignForm: HTMLFormElement;
+  private readonly callsignInput: HTMLInputElement;
+  private readonly btnCallsignRandom: HTMLButtonElement;
+  private readonly callsignStatus: HTMLElement;
+  private readonly callsignSuggestions: HTMLElement;
+  private readonly btnCallsignSubmit: HTMLButtonElement;
+  private readonly btnCallsignCancel: HTMLButtonElement;
+
+  // Leaderboard page
+  private readonly btnLbBack: HTMLButtonElement;
+  private readonly btnLbPlay: HTMLButtonElement;
+  private readonly lbMetaLine: HTMLElement;
+  private readonly lbLiveFeed: HTMLElement;
+  private readonly tabScore: HTMLButtonElement;
+  private readonly tabSpeed: HTMLButtonElement;
+  private readonly lbPodium: HTMLElement;
+  private readonly lbTableBody: HTMLElement;
+  private readonly lbEmptyState: HTMLElement;
+  private readonly lbSelfName: HTMLElement;
+  private readonly lbSelfMeta: HTMLElement;
+  private readonly btnLbEditCallsign: HTMLButtonElement;
+
+  // Outcome modal leaderboard prompt
+  private readonly outcomeRankStrip: HTMLElement;
+  private readonly outcomeRankText: HTMLElement;
+  private readonly outcomeQuickClaim: HTMLElement;
+  private readonly outcomeClaimInput: HTMLInputElement;
+  private readonly btnOutcomeClaimSave: HTMLButtonElement;
+  private readonly outcomeClaimStatus: HTMLElement;
+  private readonly btnOutcomeLeaderboard: HTMLButtonElement;
+
+  constructor(private readonly callbacks: LeaderboardUiCallbacks) {
+    const byId = <T extends HTMLElement>(id: string): T => {
+      const el = document.getElementById(id);
+      if (!el) throw new Error(`Missing leaderboard UI element #${id}`);
+      return el as T;
+    };
+
+    this.btnTitleCallsign = byId<HTMLButtonElement>("btn-title-callsign");
+    this.titleCallsignLabel = byId("title-callsign-label");
+    this.btnOpenLeaderboard = byId<HTMLButtonElement>("btn-open-leaderboard");
+    this.titleCallsignRow = byId("title-callsign-row");
+    this.titleCallsignInput = byId<HTMLInputElement>("title-callsign-input");
+    this.btnTitleRandom = byId<HTMLButtonElement>("btn-title-random");
+    this.titleCallsignStatus = byId("title-callsign-status");
+    this.titleCallsignSuggestions = byId("title-callsign-suggestions");
+
+    this.callsignModal = byId("callsign-modal");
+    this.callsignModalTitle = byId("callsign-modal-title");
+    this.callsignModalSub = byId("callsign-modal-sub");
+    this.callsignForm = byId<HTMLFormElement>("callsign-form");
+    this.callsignInput = byId<HTMLInputElement>("callsign-input");
+    this.btnCallsignRandom = byId<HTMLButtonElement>("btn-callsign-random");
+    this.callsignStatus = byId("callsign-status");
+    this.callsignSuggestions = byId("callsign-suggestions");
+    this.btnCallsignSubmit = byId<HTMLButtonElement>("btn-callsign-submit");
+    this.btnCallsignCancel = byId<HTMLButtonElement>("btn-callsign-cancel");
+
+    this.btnLbBack = byId<HTMLButtonElement>("btn-lb-back");
+    this.btnLbPlay = byId<HTMLButtonElement>("btn-lb-play");
+    this.lbMetaLine = byId("lb-meta-line");
+    this.lbLiveFeed = byId("lb-live-feed");
+    this.tabScore = byId<HTMLButtonElement>("tab-lb-score");
+    this.tabSpeed = byId<HTMLButtonElement>("tab-lb-speed");
+    this.lbPodium = byId("lb-podium");
+    this.lbTableBody = byId("lb-table-body");
+    this.lbEmptyState = byId("lb-empty-state");
+    this.lbSelfName = byId("lb-self-name");
+    this.lbSelfMeta = byId("lb-self-meta");
+    this.btnLbEditCallsign = byId<HTMLButtonElement>("btn-lb-edit-callsign");
+
+    this.outcomeRankStrip = byId("outcome-rank-strip");
+    this.outcomeRankText = byId("outcome-rank-text");
+    this.outcomeQuickClaim = byId("outcome-quick-claim");
+    this.outcomeClaimInput = byId<HTMLInputElement>("outcome-claim-input");
+    this.btnOutcomeClaimSave = byId<HTMLButtonElement>("btn-outcome-claim-save");
+    this.outcomeClaimStatus = byId("outcome-claim-status");
+    this.btnOutcomeLeaderboard = byId<HTMLButtonElement>("btn-outcome-leaderboard");
+
+    this.wireEvents();
+  }
+
+  public getPlayer(): PlayerProfile | null {
+    return this.player;
+  }
+
+  public isBlockingGameHotkeys(): boolean {
+    return this.isLeaderboardOpen || this.isCallsignModalOpen || document.activeElement instanceof HTMLInputElement;
+  }
+
+  public async init(): Promise<void> {
+    // Sync initial URL route (`/leaderboard`)
+    if (window.location.pathname.replace(/\/+$/, "") === "/leaderboard") {
+      this.openLeaderboard(false);
+    }
+
+    // Load synced device profile from SQLite
+    const me = await this.client.fetchMe();
+    if (me) {
+      this.applyPlayer(me);
+    } else {
+      this.syncTitleCallsignUi();
+    }
+
+    // Load initial leaderboard snapshot & subscribe to live WebSocket updates
+    const [scoreSnap, speedSnap] = await Promise.all([
+      this.client.fetchLeaderboard("score"),
+      this.client.fetchLeaderboard("speed"),
+    ]);
+    if (scoreSnap) this.boards.score = scoreSnap;
+    if (speedSnap) this.boards.speed = speedSnap;
+    this.renderLeaderboard();
+
+    this.client.connectRealtime(
+      (ev) => this.handleRealtimeEvent(ev),
+      (connected) => {
+        this.isConnected = connected;
+        this.updateLeaderboardMeta();
+      }
+    );
+  }
+
+  /**
+   * Called before launching a flight from Title Screen or Leaderboard:
+   * - If player already has a synced callsign -> starts immediately (zero friction!).
+   * - If player typed a callsign in the inline Title input -> claims it silently and launches!
+   * - If unclaimed & empty -> opens focused Callsign modal for Quest mode (Free Flight launches freely).
+   */
+  public async ensureCallsignAndLaunch(mode: GameMode): Promise<void> {
+    if (this.player) {
+      this.closeLeaderboard(true);
+      this.callbacks.onStartFlight(mode);
+      return;
+    }
+
+    const inlineDraft = this.titleCallsignInput.value.trim();
+    if (inlineDraft.length > 0) {
+      const res = await this.client.claimUsername(inlineDraft);
+      if (res.ok && res.player) {
+        this.applyPlayer(res.player);
+        this.closeLeaderboard(true);
+        this.callbacks.onStartFlight(mode);
+        return;
+      }
+      this.renderStatus(
+        this.titleCallsignStatus,
+        this.titleCallsignSuggestions,
+        res.error || "Pick another username.",
+        true,
+        res.suggestions,
+        (picked) => {
+          this.titleCallsignInput.value = picked;
+          this.scheduleAvailabilityCheck(picked, this.titleCallsignStatus, this.titleCallsignSuggestions, this.titleCallsignInput);
+        }
+      );
+      this.titleCallsignInput.focus();
+      return;
+    }
+
+    if (mode === "freeflight") {
+      this.closeLeaderboard(true);
+      this.callbacks.onStartFlight(mode);
+      return;
+    }
+
+    // Prompt gently with the Callsign modal so every quest player gets on the live leaderboard!
+    this.openCallsignModal(mode);
+  }
+
+  /**
+   * Submits completed run to SQLite and populates the post-game leaderboard prompt.
+   */
+  public async handleRunFinished(summary: RunSummary): Promise<void> {
+    this.pendingOutcomeSummary = summary;
+    this.outcomeClaimStatus.textContent = "";
+
+    if (!this.player) {
+      this.outcomeRankStrip.classList.add("is-visible");
+      this.outcomeRankText.textContent = "Enter a username to post this score to the live leaderboard.";
+      this.outcomeQuickClaim.classList.add("is-visible");
+      this.outcomeClaimInput.value = this.titleCallsignInput.value.trim();
+      return;
+    }
+
+    this.outcomeQuickClaim.classList.remove("is-visible");
+    this.outcomeRankStrip.classList.add("is-visible");
+    this.outcomeRankText.textContent = "Syncing flight score to leaderboard...";
+
+    const result = await this.client.submitRun(summary);
+    this.applyRunSubmitResult(result);
+  }
+
+  public openLeaderboard(pushHistory = true): void {
+    this.isLeaderboardOpen = true;
+    document.body.dataset.view = "leaderboard";
+    if (pushHistory && window.location.pathname !== "/leaderboard") {
+      try {
+        window.history.pushState({ view: "leaderboard" }, "", "/leaderboard");
+      } catch {
+        // Ignore restricted history
+      }
+    }
+    this.callbacks.onRouteChanged(true);
+    this.renderLeaderboard();
+    void this.refreshActiveBoard();
+  }
+
+  public closeLeaderboard(pushHistory = true): void {
+    if (!this.isLeaderboardOpen) return;
+    this.isLeaderboardOpen = false;
+    delete document.body.dataset.view;
+    if (pushHistory && window.location.pathname === "/leaderboard") {
+      try {
+        window.history.pushState({ view: "home" }, "", "/");
+      } catch {
+        // Ignore restricted history
+      }
+    }
+    this.callbacks.onRouteChanged(false);
+  }
+
+  public openCallsignModal(launchModeAfterClaim: GameMode | null = null): void {
+    this.pendingStartMode = launchModeAfterClaim;
+    this.isCallsignModalOpen = true;
+    this.callsignModal.classList.add("is-open");
+
+    const isEditing = Boolean(this.player);
+    this.callsignModalTitle.textContent = isEditing ? "Change Username" : "Choose Your Username";
+    this.callsignModalSub.textContent = isEditing
+      ? "Your new username updates immediately on the live leaderboard."
+      : "Synced automatically to this device — no signup needed.";
+    this.btnCallsignSubmit.textContent = launchModeAfterClaim
+      ? "Save & Play"
+      : "Save Username";
+
+    this.callsignInput.value = this.player?.username ?? this.titleCallsignInput.value.trim();
+    this.callsignStatus.textContent = "";
+    this.callsignStatus.className = "callsign-status";
+    this.callsignSuggestions.textContent = "";
+
+    window.setTimeout(() => {
+      this.callsignInput.focus();
+      this.callsignInput.select();
+    }, 30);
+  }
+
+  public closeCallsignModal(): void {
+    this.isCallsignModalOpen = false;
+    this.pendingStartMode = null;
+    this.callsignModal.classList.remove("is-open");
+  }
+
+  private wireEvents(): void {
+    window.addEventListener("popstate", () => {
+      const isLb = window.location.pathname.replace(/\/+$/, "") === "/leaderboard";
+      if (isLb) {
+        this.openLeaderboard(false);
+      } else {
+        this.closeLeaderboard(false);
+      }
+    });
+
+    window.addEventListener("keydown", (ev) => {
+      if (ev.code === "Escape") {
+        if (this.isCallsignModalOpen) {
+          ev.preventDefault();
+          this.closeCallsignModal();
+        } else if (this.isLeaderboardOpen) {
+          ev.preventDefault();
+          this.closeLeaderboard(true);
+        }
+      }
+    });
+
+    this.btnOpenLeaderboard.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.openLeaderboard(true);
+    });
+
+    this.btnTitleCallsign.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.openCallsignModal(null);
+    });
+
+    this.btnTitleRandom.addEventListener("click", () => {
+      const pick = generateFunCallsign();
+      this.titleCallsignInput.value = pick;
+      this.scheduleAvailabilityCheck(
+        pick,
+        this.titleCallsignStatus,
+        this.titleCallsignSuggestions,
+        this.titleCallsignInput
+      );
+      this.titleCallsignInput.focus();
+    });
+
+    this.titleCallsignInput.addEventListener("input", () => {
+      this.scheduleAvailabilityCheck(
+        this.titleCallsignInput.value,
+        this.titleCallsignStatus,
+        this.titleCallsignSuggestions,
+        this.titleCallsignInput
+      );
+    });
+
+    this.titleCallsignInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        void this.ensureCallsignAndLaunch("quest");
+      }
+    });
+
+    // Callsign Modal events
+    this.btnCallsignRandom.addEventListener("click", () => {
+      const pick = generateFunCallsign();
+      this.callsignInput.value = pick;
+      this.scheduleAvailabilityCheck(
+        pick,
+        this.callsignStatus,
+        this.callsignSuggestions,
+        this.callsignInput
+      );
+      this.callsignInput.focus();
+    });
+
+    this.callsignInput.addEventListener("input", () => {
+      this.scheduleAvailabilityCheck(
+        this.callsignInput.value,
+        this.callsignStatus,
+        this.callsignSuggestions,
+        this.callsignInput
+      );
+    });
+
+    this.btnCallsignCancel.addEventListener("click", () => {
+      this.closeCallsignModal();
+    });
+
+    this.callsignModal.addEventListener("click", (ev) => {
+      if (ev.target === this.callsignModal) {
+        this.closeCallsignModal();
+      }
+    });
+
+    this.callsignForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const draft = this.callsignInput.value.trim();
+      this.btnCallsignSubmit.disabled = true;
+      const res = await this.client.claimUsername(draft);
+      this.btnCallsignSubmit.disabled = false;
+
+      if (!res.ok || !res.player) {
+        this.renderStatus(
+          this.callsignStatus,
+          this.callsignSuggestions,
+          res.error || "Pick another username.",
+          true,
+          res.suggestions,
+          (picked) => {
+            this.callsignInput.value = picked;
+            this.scheduleAvailabilityCheck(
+              picked,
+              this.callsignStatus,
+              this.callsignSuggestions,
+              this.callsignInput
+            );
+          }
+        );
+        return;
+      }
+
+      const launchMode = this.pendingStartMode;
+      this.applyPlayer(res.player);
+      this.closeCallsignModal();
+      void this.refreshActiveBoard();
+
+      if (launchMode) {
+        this.closeLeaderboard(true);
+        this.callbacks.onStartFlight(launchMode);
+      }
+    });
+
+    // Leaderboard Page events
+    this.btnLbBack.addEventListener("click", () => {
+      this.closeLeaderboard(true);
+    });
+
+    this.btnLbPlay.addEventListener("click", () => {
+      void this.ensureCallsignAndLaunch("quest");
+    });
+
+    this.btnLbEditCallsign.addEventListener("click", () => {
+      this.openCallsignModal(null);
+    });
+
+    this.tabScore.addEventListener("click", () => {
+      this.setSort("score");
+    });
+
+    this.tabSpeed.addEventListener("click", () => {
+      this.setSort("speed");
+    });
+
+    // Post-game Outcome Modal leaderboard prompt & quick claim
+    this.btnOutcomeLeaderboard.addEventListener("click", (e) => {
+      (e.currentTarget as HTMLButtonElement).blur();
+      this.openLeaderboard(true);
+    });
+
+    this.btnOutcomeClaimSave.addEventListener("click", async () => {
+      const draft = this.outcomeClaimInput.value.trim();
+      this.btnOutcomeClaimSave.disabled = true;
+      const claimRes = await this.client.claimUsername(draft);
+      if (!claimRes.ok || !claimRes.player) {
+        this.btnOutcomeClaimSave.disabled = false;
+        this.outcomeClaimStatus.textContent = claimRes.error || "Pick another username.";
+        this.outcomeClaimStatus.className = "callsign-status is-error";
+        return;
+      }
+
+      this.applyPlayer(claimRes.player);
+      this.outcomeQuickClaim.classList.remove("is-visible");
+      this.outcomeClaimStatus.textContent = "";
+      this.btnOutcomeClaimSave.disabled = false;
+
+      if (this.pendingOutcomeSummary) {
+        this.outcomeRankText.textContent = "Posting your flight to the live leaderboard...";
+        const submitRes = await this.client.submitRun(this.pendingOutcomeSummary);
+        this.applyRunSubmitResult(submitRes);
+      }
+    });
+  }
+
+  private setSort(sort: LeaderboardSort): void {
+    if (this.activeSort === sort) return;
+    this.activeSort = sort;
+    document.getElementById("leaderboard-page")?.setAttribute("data-sort", sort);
+    this.tabScore.classList.toggle("is-active", sort === "score");
+    this.tabScore.setAttribute("aria-selected", sort === "score" ? "true" : "false");
+    this.tabSpeed.classList.toggle("is-active", sort === "speed");
+    this.tabSpeed.setAttribute("aria-selected", sort === "speed" ? "true" : "false");
+    this.renderLeaderboard();
+    void this.refreshActiveBoard();
+  }
+
+  private async refreshActiveBoard(): Promise<void> {
+    const snap = await this.client.fetchLeaderboard(this.activeSort);
+    if (snap) {
+      this.boards[this.activeSort] = snap;
+      if (snap.viewer) {
+        this.applyPlayer(snap.viewer);
+      }
+      this.renderLeaderboard();
+    }
+  }
+
+  private scheduleAvailabilityCheck(
+    raw: string,
+    statusEl: HTMLElement,
+    suggestionsEl: HTMLElement,
+    inputEl: HTMLInputElement
+  ): void {
+    if (this.checkDebounceTimer !== null) {
+      window.clearTimeout(this.checkDebounceTimer);
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      statusEl.textContent = "";
+      statusEl.className = "callsign-status";
+      suggestionsEl.textContent = "";
+      return;
+    }
+
+    this.checkDebounceTimer = window.setTimeout(async () => {
+      const res = await this.client.checkUsername(trimmed);
+      if (inputEl.value.trim() !== trimmed) return;
+
+      if (res.ok && res.available) {
+        const msg = res.ownedBySelf ? "Your current username" : "Available";
+        this.renderStatus(statusEl, suggestionsEl, msg, false);
+      } else {
+        this.renderStatus(
+          statusEl,
+          suggestionsEl,
+          res.error || "Already taken",
+          true,
+          res.suggestions,
+          (picked) => {
+            inputEl.value = picked;
+            this.scheduleAvailabilityCheck(picked, statusEl, suggestionsEl, inputEl);
+          }
+        );
+      }
+    }, 180);
+  }
+
+  private renderStatus(
+    statusEl: HTMLElement,
+    suggestionsEl: HTMLElement,
+    message: string,
+    isError: boolean,
+    suggestions?: string[],
+    onPick?: (name: string) => void
+  ): void {
+    statusEl.textContent = message;
+    statusEl.className = `callsign-status ${isError ? "is-error" : "is-ok"}`;
+    suggestionsEl.textContent = "";
+
+    if (isError && suggestions && suggestions.length > 0 && onPick) {
+      const label = document.createElement("span");
+      label.className = "suggestion-label";
+      label.textContent = "Try:";
+      suggestionsEl.appendChild(label);
+
+      for (const s of suggestions) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "suggestion-btn";
+        btn.textContent = s;
+        btn.addEventListener("click", () => onPick(s));
+        suggestionsEl.appendChild(btn);
+      }
+    }
+  }
+
+  private applyPlayer(player: PlayerProfile): void {
+    this.player = player;
+    this.syncTitleCallsignUi();
+    this.callbacks.onPlayerUpdated(player);
+  }
+
+  private syncTitleCallsignUi(): void {
+    if (this.player) {
+      this.titleCallsignLabel.textContent = this.player.username;
+      this.btnTitleCallsign.setAttribute(
+        "aria-label",
+        `Username ${this.player.username}. Click to change.`
+      );
+      this.titleCallsignRow.classList.add("is-claimed");
+    } else {
+      this.titleCallsignLabel.textContent = "Set Username";
+      this.btnTitleCallsign.setAttribute("aria-label", "Set your username");
+      this.titleCallsignRow.classList.remove("is-claimed");
+    }
+    this.renderSelfFooter();
+  }
+
+  private applyRunSubmitResult(res: SubmitRunResponse): void {
+    if (!res.ok || !res.player) {
+      this.outcomeRankText.textContent = res.error || "Score saved locally.";
+      return;
+    }
+
+    this.applyPlayer(res.player);
+    const rankStr = res.rank ? `RANK #${res.rank}` : "RANKED";
+    if (res.isNewBest && res.rank === 1) {
+      this.outcomeRankText.textContent = `${rankStr} · NEW SKYWARD RECORD!`;
+    } else if (res.isNewBest) {
+      this.outcomeRankText.textContent = `${rankStr} ON LEADERBOARD · NEW PERSONAL BEST!`;
+    } else if (res.pointsToNextRank && res.nextPilotName) {
+      this.outcomeRankText.textContent = `${rankStr} · ${res.pointsToNextRank.toLocaleString()} PTS TO PASS ${res.nextPilotName}`;
+    } else {
+      this.outcomeRankText.textContent = `${rankStr} OF ${res.totalPilots ?? 1} PLAYERS`;
+    }
+  }
+
+  private handleRealtimeEvent(ev: RealtimeLeaderboardEvent): void {
+    const tagMine = (snap: LeaderboardSnapshot): LeaderboardSnapshot => {
+      const myLower = this.player?.username.toLowerCase();
+      return {
+        ...snap,
+        entries: snap.entries.map((entry) => ({
+          ...entry,
+          isMe: myLower ? entry.username.toLowerCase() === myLower : entry.isMe,
+        })),
+      };
+    };
+
+    this.boards.score = tagMine(ev.boards.score);
+    this.boards.speed = tagMine(ev.boards.speed);
+
+    // Sync viewer's latest rank if present on the board
+    if (this.player) {
+      const meEntry = this.boards.score.entries.find((e) => e.isMe);
+      if (meEntry && meEntry.rank !== this.player.rank) {
+        this.player = {
+          ...this.player,
+          rank: meEntry.rank,
+          bestScore: Math.max(this.player.bestScore, meEntry.bestScore),
+        };
+        this.callbacks.onPlayerUpdated(this.player);
+      }
+    }
+
+    if (ev.type === "leaderboard:update" && ev.pilot) {
+      this.lastFlashedPilot = ev.pilot.toLowerCase();
+      if (this.flashTimer !== null) window.clearTimeout(this.flashTimer);
+      this.flashTimer = window.setTimeout(() => {
+        this.lastFlashedPilot = "";
+        this.renderLeaderboard();
+      }, 2400);
+
+      // Show a crisp, temporary inline live update line on the Leaderboard page
+      if (ev.event === "run" && typeof ev.score === "number") {
+        const rankPart = ev.rank ? ` (#${ev.rank})` : "";
+        this.lbLiveFeed.textContent = `Live update · ${ev.pilot} posted ${ev.score.toLocaleString()}${rankPart}`;
+        this.lbLiveFeed.classList.add("is-visible");
+        if (this.liveBannerTimer !== null) window.clearTimeout(this.liveBannerTimer);
+        this.liveBannerTimer = window.setTimeout(() => {
+          this.lbLiveFeed.classList.remove("is-visible");
+        }, 4200);
+      }
+    }
+
+    this.renderLeaderboard();
+  }
+
+  private updateLeaderboardMeta(): void {
+    const snap = this.boards[this.activeSort];
+    const count = snap?.totalPilots ?? 0;
+    const playerWord = count === 1 ? "Player" : "Players";
+    this.lbMetaLine.textContent = `${count} ${playerWord}`;
+  }
+
+  private renderSelfFooter(): void {
+    if (!this.player) {
+      this.lbSelfName.textContent = "No Username Set";
+      this.lbSelfMeta.textContent = "Pick a unique username to save scores on this device";
+      this.btnLbEditCallsign.textContent = "Set Username";
+      return;
+    }
+
+    this.lbSelfName.textContent = this.player.username;
+    const rankStr = this.player.rank ? `Rank #${this.player.rank}` : "Unranked";
+    const bestStr = `Best ${this.player.bestScore.toLocaleString()}`;
+    const winsStr = `${this.player.wins} ${this.player.wins === 1 ? "Win" : "Wins"}`;
+    const runsStr = `${this.player.totalRuns} ${this.player.totalRuns === 1 ? "Game" : "Games"}`;
+    this.lbSelfMeta.textContent = `${rankStr} · ${bestStr} · ${winsStr} · ${runsStr}`;
+    this.btnLbEditCallsign.textContent = "Edit Username";
+  }
+
+  private makeCrownSvg(): SVGSVGElement {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 32 24");
+    svg.setAttribute("class", "champ-crown-svg");
+    svg.setAttribute("aria-hidden", "true");
+
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M2 19L5 6L12 12L16 3L20 12L27 6L30 19H2Z");
+    path.setAttribute("fill", "#ECC054");
+    path.setAttribute("stroke", "#FFF2C2");
+    path.setAttribute("stroke-width", "1.4");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(path);
+
+    const base = document.createElementNS(ns, "rect");
+    base.setAttribute("x", "3");
+    base.setAttribute("y", "20.5");
+    base.setAttribute("width", "26");
+    base.setAttribute("height", "2.2");
+    base.setAttribute("fill", "#FFE18C");
+    svg.appendChild(base);
+
+    return svg;
+  }
+
+  private renderLeaderboard(): void {
+    this.updateLeaderboardMeta();
+    this.renderSelfFooter();
+
+    const snap = this.boards[this.activeSort];
+    this.lbPodium.textContent = "";
+    this.lbTableBody.textContent = "";
+
+    if (!snap || snap.entries.length === 0) {
+      this.lbEmptyState.classList.add("is-visible");
+      this.lbEmptyState.textContent =
+        this.activeSort === "speed"
+          ? "No boss victories yet — defeat the giant T-Rex to claim the fastest time."
+          : "No runs recorded yet — take off and claim #1.";
+      return;
+    }
+
+    this.lbEmptyState.classList.remove("is-visible");
+
+    const leader = snap.entries[0];
+    const topScore = Math.max(1, leader.bestScore);
+    const fastestTime = Math.max(1, leader.bestTimeSec ?? 1);
+
+    // 1. #1 Champion Spotlight Banner
+    const champ = document.createElement("article");
+    champ.className = "lb-champion-banner";
+    if (leader.isMe) champ.classList.add("is-me");
+    if (this.lastFlashedPilot && leader.username.toLowerCase() === this.lastFlashedPilot) {
+      champ.classList.add("is-live-flash");
+    }
+
+    const champLeft = document.createElement("div");
+    champLeft.className = "champ-left";
+
+    const champRankCol = document.createElement("div");
+    champRankCol.className = "champ-rank-col";
+    champRankCol.appendChild(this.makeCrownSvg());
+    const champRankNum = document.createElement("span");
+    champRankNum.className = "champ-rank-num tabular-nums";
+    champRankNum.textContent = "01";
+    champRankCol.appendChild(champRankNum);
+
+    const champIdentity = document.createElement("div");
+    champIdentity.className = "champ-identity";
+
+    const champNameRow = document.createElement("div");
+    champNameRow.className = "champ-name-row";
+    const champName = document.createElement("span");
+    champName.className = "champ-name";
+    champName.textContent = leader.username;
+    champNameRow.appendChild(champName);
+    if (leader.isMe) {
+      const you = document.createElement("span");
+      you.className = "you-inline-tag";
+      you.textContent = "YOU";
+      champNameRow.appendChild(you);
+    }
+
+    const champDetail = document.createElement("div");
+    champDetail.className = "champ-detail tabular-nums";
+    const leaderRunMeta =
+      leader.wins > 0
+        ? `${leader.wins} ${leader.wins === 1 ? "Win" : "Wins"} · Best ${formatTimeSec(leader.bestTimeSec)} · x${leader.bestCombo} Combo`
+        : `${leader.bestRelays}/6 Rings · x${leader.bestCombo} Combo`;
+    champDetail.textContent =
+      this.activeSort === "speed"
+        ? `${leader.bestScore.toLocaleString()} pts · ${leader.wins} ${leader.wins === 1 ? "Win" : "Wins"} · x${leader.bestCombo}`
+        : leaderRunMeta;
+
+    champIdentity.append(champNameRow, champDetail);
+    champLeft.append(champRankCol, champIdentity);
+
+    const champRight = document.createElement("div");
+    champRight.className = "champ-right";
+    const champScore = document.createElement("div");
+    champScore.className = "champ-score tabular-nums";
+    champScore.textContent =
+      this.activeSort === "speed"
+        ? formatTimeSec(leader.bestTimeSec)
+        : leader.bestScore.toLocaleString();
+    const champUnit = document.createElement("div");
+    champUnit.className = "champ-unit";
+    champUnit.textContent = this.activeSort === "speed" ? "FASTEST WIN" : "TOP SCORE";
+    champRight.append(champScore, champUnit);
+
+    champ.append(champLeft, champRight);
+    this.lbPodium.appendChild(champ);
+
+    // 2. Arcade Ranked Score Strips (Ranks #2+)
+    for (let i = 1; i < snap.entries.length; i++) {
+      const entry = snap.entries[i];
+      const ratio =
+        this.activeSort === "speed"
+          ? Math.max(0.18, Math.min(1, fastestTime / Math.max(1, entry.bestTimeSec ?? fastestTime)))
+          : Math.max(0.08, Math.min(1, entry.bestScore / topScore));
+      this.lbTableBody.appendChild(this.createRankStrip(entry, ratio));
+    }
+  }
+
+  private createRankStrip(entry: LeaderboardEntry, ratio: number): HTMLLIElement {
+    const li = document.createElement("li");
+    li.className = "lb-strip";
+    if (entry.isMe) li.classList.add("is-me");
+    if (entry.rank === 2) li.classList.add("is-silver");
+    if (entry.rank === 3) li.classList.add("is-bronze");
+    if (this.lastFlashedPilot && entry.username.toLowerCase() === this.lastFlashedPilot) {
+      li.classList.add("is-live-flash");
+    }
+
+    const rankEl = document.createElement("span");
+    rankEl.className = "strip-rank tabular-nums";
+    rankEl.textContent = String(entry.rank).padStart(2, "0");
+
+    const mainCol = document.createElement("div");
+    mainCol.className = "strip-main";
+
+    const nameRow = document.createElement("div");
+    nameRow.className = "strip-name-row";
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "strip-name";
+    nameSpan.textContent = entry.username;
+    nameRow.appendChild(nameSpan);
+    if (entry.isMe) {
+      const you = document.createElement("span");
+      you.className = "you-inline-tag";
+      you.textContent = "YOU";
+      nameRow.appendChild(you);
+    }
+
+    const subSpan = document.createElement("div");
+    subSpan.className = "strip-sub tabular-nums";
+    subSpan.textContent =
+      this.activeSort === "speed"
+        ? `${entry.bestScore.toLocaleString()} pts · ${entry.wins}W · x${entry.bestCombo}`
+        : entry.wins > 0
+          ? `${entry.wins}W · ${formatTimeSec(entry.bestTimeSec)} · x${entry.bestCombo}`
+          : `${entry.bestRelays}/6 Rings · x${entry.bestCombo}`;
+
+    mainCol.append(nameRow, subSpan);
+
+    const scoreEl = document.createElement("span");
+    scoreEl.className = "strip-score tabular-nums";
+    scoreEl.textContent =
+      this.activeSort === "speed"
+        ? formatTimeSec(entry.bestTimeSec)
+        : entry.bestScore.toLocaleString();
+
+    const barTrack = document.createElement("span");
+    barTrack.className = "strip-bar-trace";
+    barTrack.setAttribute("aria-hidden", "true");
+    barTrack.style.transform = `scaleX(${ratio.toFixed(3)})`;
+
+    li.append(rankEl, mainCol, scoreEl, barTrack);
+    return li;
+  }
+}

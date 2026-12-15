@@ -620,7 +620,7 @@ export class ArchipelagoWorld {
     const loader = new GLTFLoader();
     const safeLoad = async (slug: string): Promise<THREE.Group | null> => {
       try {
-        const gltf = (await loader.loadAsync(`./assets/glb/${slug}.glb`)) as {
+        const gltf = (await loader.loadAsync(`/assets/glb/${slug}.glb`)) as {
           scene: THREE.Group;
         };
         return gltf?.scene ?? null;

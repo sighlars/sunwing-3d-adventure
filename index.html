@@ -8,12 +8,12 @@
   <meta property="og:title" content="SUNWING · Remix Pelican Campus Quest">
   <meta property="og:description" content="Soar across floating sky islands in a 3D flight action game. Fly through 6 glowing gold rings to break the giant T-Rex's shield, then shoot its 3 glowing crystals to win.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230D1424'/%3E%3Cpath d='M10 38C22 22 38 14 54 14C44 26 34 38 22 48L10 38Z' fill='%23ECC054'/%3E%3Ccircle cx='44' cy='24' r='6' fill='%23FFF0B5'/%3E%3C/svg%3E">
-  <link rel="manifest" href="./manifest.json">
+  <link rel="manifest" href="/manifest.json">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Plus+Jakarta+Sans:wght@400;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./inline_fonts.css">
+  <link rel="stylesheet" href="/inline_fonts.css">
 
   <script>
     (function () {
@@ -45,7 +45,29 @@
        TITLE SCREEN (Asymmetric Left-Third Negative-Space Composition)
        ====================================================================== -->
   <section id="title-overlay" class="title-overlay" aria-label="SUNWING Title Screen">
-    <div aria-hidden="true"></div>
+    <div class="title-top-bar">
+      <div aria-hidden="true"></div>
+      <div class="title-top-actions">
+        <button id="btn-title-callsign" type="button" class="title-callsign-btn" aria-label="Set your username">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2L19 7V13C19 17.5 16 20.8 12 22C8 20.8 5 17.5 5 13V7L12 2Z"/>
+            <path d="M9 12L11 14L15.5 9.5"/>
+          </svg>
+          <span class="title-callsign-kicker">PLAYER</span>
+          <span id="title-callsign-label" class="title-callsign-name">Set Username</span>
+        </button>
+
+        <button id="btn-open-leaderboard" type="button" class="title-icon-btn" aria-label="Open Live Leaderboard" title="Live Leaderboard">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 21H16"/>
+            <path d="M12 17V21"/>
+            <path d="M7 4H17V10C17 13.2 14.8 15.5 12 15.5C9.2 15.5 7 13.2 7 10V4Z"/>
+            <path d="M7 6H4V8.5C4 10.4 5.3 11.7 7 12"/>
+            <path d="M17 6H20V8.5C20 10.4 18.7 11.7 17 12"/>
+          </svg>
+        </button>
+      </div>
+    </div>
 
     <div class="title-hero-column">
       <!-- Bespoke Inline SVG Wing-Crest Title Lockup -->
@@ -64,6 +86,34 @@
       <p class="title-subtitle">
         Fly through 6 glowing gold rings to break the giant T-Rex's shield, then shoot its 3 glowing crystals to win.
       </p>
+
+      <!-- Frictionless Inline Username Entry (auto-hides once claimed on this device) -->
+      <div id="title-callsign-row" class="title-callsign-row">
+        <label for="title-callsign-input" class="callsign-field-label">Username</label>
+        <div class="callsign-input-group">
+          <input
+            id="title-callsign-input"
+            type="text"
+            class="callsign-input"
+            maxlength="18"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Enter a unique username..."
+          />
+          <button id="btn-title-random" type="button" class="callsign-dice-btn" aria-label="Generate random username" title="Random username">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="3"/>
+              <circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/>
+              <circle cx="15.5" cy="8.5" r="1.2" fill="currentColor"/>
+              <circle cx="12" cy="12" r="1.2" fill="currentColor"/>
+              <circle cx="8.5" cy="15.5" r="1.2" fill="currentColor"/>
+              <circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/>
+            </svg>
+          </button>
+        </div>
+        <div id="title-callsign-status" class="callsign-status" aria-live="polite"></div>
+        <div id="title-callsign-suggestions" class="callsign-suggestions"></div>
+      </div>
 
       <div class="title-actions">
         <button id="btn-start-quest" type="button" class="btn-primary" data-start="true">Play</button>
@@ -259,11 +309,141 @@
           <span id="outcome-stat-3-val" class="modal-stat-val">x1</span>
         </div>
       </div>
+      <div id="outcome-rank-strip" class="outcome-rank-strip" aria-live="polite">
+        <div id="outcome-rank-text" class="outcome-rank-text tabular-nums"></div>
+        <div id="outcome-quick-claim" class="outcome-quick-claim">
+          <div class="callsign-input-group">
+            <input
+              id="outcome-claim-input"
+              type="text"
+              class="callsign-input"
+              maxlength="18"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Enter unique username..."
+              aria-label="Enter username to save score"
+            />
+            <button id="btn-outcome-claim-save" type="button" class="btn-secondary btn-compact">Save Score</button>
+          </div>
+          <div id="outcome-claim-status" class="callsign-status" aria-live="polite"></div>
+        </div>
+      </div>
+
       <div class="modal-actions">
         <button id="btn-outcome-replay" type="button" class="btn-primary" data-start="true">Play Again</button>
+        <button id="btn-outcome-leaderboard" type="button" class="btn-leaderboard-cta">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 21H16"/>
+            <path d="M12 17V21"/>
+            <path d="M7 4H17V10C17 13.2 14.8 15.5 12 15.5C9.2 15.5 7 13.2 7 10V4Z"/>
+            <path d="M7 6H4V8.5C4 10.4 5.3 11.7 7 12"/>
+            <path d="M17 6H20V8.5C20 10.4 18.7 11.7 17 12"/>
+          </svg>
+          <span>View Leaderboard</span>
+        </button>
         <button id="btn-outcome-title" type="button" class="btn-secondary">Title Screen</button>
       </div>
     </div>
+  </div>
+
+  <!-- ======================================================================
+       DEDICATED LIVE LEADERBOARD PAGE (`/leaderboard`) — Game-Native Split Stage
+       ====================================================================== -->
+  <section id="leaderboard-page" class="leaderboard-page" data-sort="score" aria-label="Live Leaderboard">
+    <div class="leaderboard-stage-col">
+      <!-- Top Navigation Row (Back + Play) -->
+      <div class="lb-nav-row">
+        <button id="btn-lb-back" type="button" class="lb-back-link">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19 12H5"/>
+            <path d="M12 19L5 12L12 5"/>
+          </svg>
+          <span>Back</span>
+        </button>
+
+        <button id="btn-lb-play" type="button" class="btn-primary lb-play-btn">Play</button>
+      </div>
+
+      <!-- Dramatic Display Title + Clean Game Underline Tabs -->
+      <div class="lb-hero-head">
+        <div class="lb-title-lockup">
+          <h1 class="lb-title">Leaderboard</h1>
+          <div id="lb-meta-line" class="lb-meta-line tabular-nums">Loading players...</div>
+        </div>
+
+        <div class="lb-tabs-row">
+          <div class="lb-tabs" role="tablist" aria-label="Leaderboard Ranking Mode">
+            <button id="tab-lb-score" type="button" role="tab" aria-selected="true" class="lb-tab is-active">Top Scores</button>
+            <button id="tab-lb-speed" type="button" role="tab" aria-selected="false" class="lb-tab">Fastest Wins</button>
+          </div>
+          <div id="lb-live-feed" class="lb-live-feed tabular-nums" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <!-- #1 Champion Spotlight Banner -->
+      <div id="lb-podium" class="lb-champion-slot" aria-label="Rank One Leader"></div>
+
+      <!-- Arcade Ranked Score Strips (Ranks #2+) -->
+      <div class="lb-list-scroll">
+        <ol id="lb-table-body" class="lb-rank-list" aria-label="Player Rankings"></ol>
+        <div id="lb-empty-state" class="lb-empty-state"></div>
+      </div>
+
+      <!-- Quiet Docked Player Standing Strip -->
+      <div class="lb-self-strip">
+        <div class="lb-self-info">
+          <span id="lb-self-name" class="lb-self-name">No Username Set</span>
+          <span id="lb-self-meta" class="lb-self-meta tabular-nums">Pick a unique username to save scores on this device</span>
+        </div>
+        <button id="btn-lb-edit-callsign" type="button" class="lb-edit-link">Set Username</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       FRICTIONLESS DEVICE-SYNCED USERNAME MODAL
+       ====================================================================== -->
+  <div id="callsign-modal" class="modal-scrim callsign-modal-scrim" role="dialog" aria-modal="true" aria-labelledby="callsign-modal-title">
+    <form id="callsign-form" class="modal-card callsign-card" novalidate>
+      <div class="modal-header">
+        <h2 id="callsign-modal-title" class="modal-title">Choose Your Username</h2>
+        <p id="callsign-modal-sub" class="modal-subtitle">
+          Synced automatically to this device — no signup needed.
+        </p>
+      </div>
+
+      <div class="callsign-modal-field">
+        <label for="callsign-input" class="callsign-field-label">Username</label>
+        <div class="callsign-input-group">
+          <input
+            id="callsign-input"
+            type="text"
+            class="callsign-input"
+            maxlength="18"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="e.g. SkyHawk, GoldAce..."
+          />
+          <button id="btn-callsign-random" type="button" class="callsign-dice-btn" aria-label="Generate random username" title="Random username">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="3"/>
+              <circle cx="8.5" cy="8.5" r="1.2" fill="currentColor"/>
+              <circle cx="15.5" cy="8.5" r="1.2" fill="currentColor"/>
+              <circle cx="12" cy="12" r="1.2" fill="currentColor"/>
+              <circle cx="8.5" cy="15.5" r="1.2" fill="currentColor"/>
+              <circle cx="15.5" cy="15.5" r="1.2" fill="currentColor"/>
+            </svg>
+          </button>
+        </div>
+        <div id="callsign-status" class="callsign-status" aria-live="polite"></div>
+        <div id="callsign-suggestions" class="callsign-suggestions"></div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="btn-callsign-submit" type="submit" class="btn-primary">Save &amp; Play</button>
+        <button id="btn-callsign-cancel" type="button" class="btn-secondary">Cancel</button>
+      </div>
+    </form>
   </div>
 
   <script type="module" src="/src/main.ts"></script>

@@ -105,6 +105,15 @@ export class SunwingHud {
   private lastGameState = "";
   private lastOutcome = "";
   private lastBest = -1;
+  private playerRank: number | null = null;
+  private rankDirty = false;
+
+  public setPlayerRank(rank: number | null): void {
+    if (this.playerRank !== rank) {
+      this.playerRank = rank;
+      this.rankDirty = true;
+    }
+  }
 
   constructor(private readonly callbacks: HudCallbacks) {
     const byId = <T extends HTMLElement>(id: string): T => {
@@ -212,10 +221,15 @@ export class SunwingHud {
     this.hudRoot.dataset.score = String(Math.round(world.score));
     this.hudRoot.dataset.hp = String(world.player.hp);
 
-    if (this.lastBest !== Math.round(world.bestScore)) {
+    if (this.lastBest !== Math.round(world.bestScore) || this.rankDirty) {
       this.lastBest = Math.round(world.bestScore);
-      this.titleBestLine.textContent =
-        this.lastBest > 0 ? `BEST SCORE · ${this.lastBest.toLocaleString()}` : "";
+      this.rankDirty = false;
+      if (this.lastBest > 0) {
+        const rankPart = this.playerRank ? ` · RANK #${this.playerRank}` : "";
+        this.titleBestLine.textContent = `BEST SCORE · ${this.lastBest.toLocaleString()}${rankPart}`;
+      } else {
+        this.titleBestLine.textContent = "";
+      }
     }
 
     // 2. Low-HP vignette

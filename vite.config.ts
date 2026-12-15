@@ -45,7 +45,7 @@ function pelicanGstaticAssetsPlugin(): Plugin {
 }
 
 export default defineConfig({
-  base: './',
+  base: '/',
   plugins: [pelicanGstaticAssetsPlugin()],
   server: {
     port: 3000,

@@ -7,10 +7,12 @@
     "strict": true,
     "allowJs": false,
     "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
     "noEmit": true
   },
   "include": [
     "vite.config.ts",
+    "server.ts",
     "src/**/*.ts"
   ],
   "exclude": [

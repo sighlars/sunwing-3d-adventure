@@ -1,0 +1,146 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { SunwingDatabase, validateUsername } from "./db";
+
+const DEVICE_A = "dev_alpha_11111111111111111111";
+const DEVICE_B = "dev_bravo_22222222222222222222";
+const DEVICE_C = "dev_charlie_333333333333333333";
+
+test("username validation accepts clean callsigns and rejects invalid or unsafe strings", () => {
+  assert.equal(validateUsername("SkyHawk").ok, true);
+  assert.equal(validateUsername("  Ace_07  ").normalized, "Ace_07");
+  assert.equal(validateUsername("A").ok, false);
+  assert.equal(validateUsername("ThisCallsignIsWayTooLongForBoard").ok, false);
+  assert.equal(validateUsername("<script>alert(1)</script>").ok, false);
+  assert.equal(validateUsername("_leading").ok, false);
+});
+
+test("two devices cannot claim the same username (case-insensitive) and taken name returns free suggestions", () => {
+  const db = new SunwingDatabase(":memory:", false);
+  try {
+    const a = db.claimUsername(DEVICE_A, "SkyHawk");
+    assert.equal(a.ok, true);
+    assert.equal(a.player?.username, "SkyHawk");
+
+    // Different device tries same username with different casing -> rejected with suggestions
+    const b = db.claimUsername(DEVICE_B, "skyhawk");
+    assert.equal(b.ok, false);
+    assert.equal(b.code, "TAKEN");
+    assert.ok(Array.isArray(b.suggestions) && b.suggestions.length >= 2);
+
+    // Claiming one of the suggested names succeeds immediately
+    const bRetry = db.claimUsername(DEVICE_B, b.suggestions![0]);
+    assert.equal(bRetry.ok, true);
+    assert.equal(bRetry.player?.username, b.suggestions![0]);
+
+    // Same device reclaiming its own name is idempotent
+    const aAgain = db.claimUsername(DEVICE_A, "SkyHawk");
+    assert.equal(aAgain.ok, true);
+    assert.equal(aAgain.changed, false);
+
+    // Device A renames -> old name becomes available for Device C
+    const aRename = db.claimUsername(DEVICE_A, "SunStriker");
+    assert.equal(aRename.ok, true);
+    assert.equal(aRename.player?.username, "SunStriker");
+
+    const cClaim = db.claimUsername(DEVICE_C, "SkyHawk");
+    assert.equal(cClaim.ok, true);
+    assert.equal(cClaim.player?.username, "SkyHawk");
+  } finally {
+    db.close();
+  }
+});
+
+test("runs persist personal bests, fastest victory times, and accurate live rankings", () => {
+  const db = new SunwingDatabase(":memory:", false);
+  try {
+    db.claimUsername(DEVICE_A, "FalconOne");
+    db.claimUsername(DEVICE_B, "NovaWing");
+
+    // Device A posts a defeat run with 1800 score
+    const r1 = db.recordRun(DEVICE_A, {
+      score: 1800,
+      mode: "quest",
+      outcome: "defeat",
+      elapsedSec: 72.5,
+      relaysClaimed: 4,
+      coresDestroyed: 0,
+      maxCombo: 3,
+      enemiesDowned: 4,
+    });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.isNewBest, true);
+    assert.equal(r1.rank, 1);
+    assert.equal(r1.player?.wins, 0);
+
+    // Device B posts a victory run with 3200 score in 104s -> jumps to #1
+    const r2 = db.recordRun(DEVICE_B, {
+      score: 3200,
+      mode: "quest",
+      outcome: "victory",
+      elapsedSec: 104.2,
+      relaysClaimed: 6,
+      coresDestroyed: 3,
+      maxCombo: 6,
+      enemiesDowned: 9,
+    });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.rank, 1);
+    assert.equal(r2.player?.wins, 1);
+    assert.equal(r2.player?.bestTimeSec, 104.2);
+
+    // Device A posts a lower score (900) -> does NOT overwrite best_score (1800), total_runs increments to 2
+    const r3 = db.recordRun(DEVICE_A, {
+      score: 900,
+      mode: "quest",
+      outcome: "defeat",
+      elapsedSec: 45,
+      relaysClaimed: 2,
+      coresDestroyed: 0,
+      maxCombo: 2,
+      enemiesDowned: 2,
+    });
+    assert.equal(r3.ok, true);
+    assert.equal(r3.isNewBest, false);
+    assert.equal(r3.player?.bestScore, 1800);
+    assert.equal(r3.player?.totalRuns, 2);
+    assert.equal(r3.rank, 2);
+    assert.equal(r3.pointsToNextRank, 1400);
+    assert.equal(r3.nextPilotName, "NovaWing");
+
+    // Device A posts a faster victory (91.5s) with score 2900 -> still #2 by score, #1 by speed!
+    const r4 = db.recordRun(DEVICE_A, {
+      score: 2900,
+      mode: "quest",
+      outcome: "victory",
+      elapsedSec: 91.5,
+      relaysClaimed: 6,
+      coresDestroyed: 3,
+      maxCombo: 5,
+      enemiesDowned: 7,
+    });
+    assert.equal(r4.ok, true);
+    assert.equal(r4.isNewBest, true);
+    assert.equal(r4.rank, 2);
+
+    const scoreBoard = db.getLeaderboard("score", 20, DEVICE_A);
+    assert.equal(scoreBoard.entries.length, 2);
+    assert.equal(scoreBoard.entries[0].username, "NovaWing");
+    assert.equal(scoreBoard.entries[0].isMe, false);
+    assert.equal(scoreBoard.entries[1].username, "FalconOne");
+    assert.equal(scoreBoard.entries[1].isMe, true);
+
+    const speedBoard = db.getLeaderboard("speed", 20, DEVICE_A);
+    assert.equal(speedBoard.entries.length, 2);
+    assert.equal(speedBoard.entries[0].username, "FalconOne");
+    assert.equal(speedBoard.entries[0].bestTimeSec, 91.5);
+    assert.equal(speedBoard.entries[1].username, "NovaWing");
+
+    // Ensure no sensitive device_hash leaks into serialized leaderboard output
+    const json = JSON.stringify(scoreBoard);
+    assert.equal(json.includes("device_hash"), false);
+    assert.equal(json.includes(DEVICE_A), false);
+  } finally {
+    db.close();
+  }
+});

@@ -329,7 +329,7 @@ export class PelicanFlightRig {
   public async loadHeroGlb(): Promise<void> {
     try {
       const loader = new GLTFLoader();
-      const gltf = (await loader.loadAsync("./assets/glb/pelican_hero_v3.glb")) as {
+      const gltf = (await loader.loadAsync("/assets/glb/pelican_hero_v3.glb")) as {
         scene: THREE.Group;
       };
       if (!gltf?.scene) return;

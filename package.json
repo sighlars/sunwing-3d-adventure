@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "predev": "([ -d node_modules/.bin ] || bun install || npm install) && node tools/download-assets.mjs",
-    "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev": "tsx server.ts",
+    "start": "NODE_ENV=production node server.ts",
     "prebuild": "([ -d node_modules/.bin ] || bun install || npm install) && node tools/download-assets.mjs",
     "build": "vite build",
     "preview": "vite preview --port=3000 --host=0.0.0.0",
@@ -14,8 +15,13 @@
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@types/express": "^5.0.6",
+    "@types/ws": "^8.18.2",
     "@vercel/analytics": "^2.0.1",
-    "vite": "^8.3.0"
+    "express": "^5.3.0",
+    "tsx": "^4.23.16",
+    "vite": "^8.3.0",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
