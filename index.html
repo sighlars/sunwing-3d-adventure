@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>SUNWING · Remix Pelican Campus Quest</title>
+  <meta name="description" content="Soar across floating sky islands in a 3D flight action game. Fly through 6 glowing gold rings to break the giant T-Rex's shield, then shoot its 3 glowing crystals to win.">
+  <meta property="og:title" content="SUNWING · Remix Pelican Campus Quest">
+  <meta property="og:description" content="Soar across floating sky islands in a 3D flight action game. Fly through 6 glowing gold rings to break the giant T-Rex's shield, then shoot its 3 glowing crystals to win.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230D1424'/%3E%3Cpath d='M10 38C22 22 38 14 54 14C44 26 34 38 22 48L10 38Z' fill='%23ECC054'/%3E%3Ccircle cx='44' cy='24' r='6' fill='%23FFF0B5'/%3E%3C/svg%3E">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Plus+Jakarta+Sans:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./inline_fonts.css">
+
+  <script>
+    (function () {
+      try {
+        var k = "__sw_storage_probe__";
+        window.localStorage.setItem(k, "1");
+        window.localStorage.removeItem(k);
+      } catch (_) {
+        var mem = {};
+        var safe = {
+          getItem: function (key) { return Object.prototype.hasOwnProperty.call(mem, key) ? mem[key] : null; },
+          setItem: function (key, val) { mem[key] = String(val); },
+          removeItem: function (key) { delete mem[key]; },
+          clear: function () { mem = {}; }
+        };
+        try { Object.defineProperty(window, "localStorage", { get: function () { return safe; }, configurable: true }); } catch (__) {}
+      }
+    })();
+  </script>
+</head>
+<body data-state="title">
+  <!-- Full-Bleed Isolated 3D WebGL Stage -->
+  <main id="sunwing-stage" class="sunwing-stage"></main>
+
+  <!-- Low-HP Peripheral Crimson Vignette -->
+  <div id="low-hp-vignette" class="low-hp-vignette" aria-hidden="true"></div>
+
+  <!-- ======================================================================
+       TITLE SCREEN (Asymmetric Left-Third Negative-Space Composition)
+       ====================================================================== -->
+  <section id="title-overlay" class="title-overlay" aria-label="SUNWING Title Screen">
+    <div aria-hidden="true"></div>
+
+    <div class="title-hero-column">
+      <!-- Bespoke Inline SVG Wing-Crest Title Lockup -->
+      <svg class="title-emblem-svg" viewBox="0 0 420 124" fill="none" role="img" aria-label="SUNWING">
+        <!-- Sculpted Solar Horizon Arc & Paired Gull-Wings Crest -->
+        <circle cx="48" cy="40" r="18" fill="#ECC054" fill-opacity="0.22" stroke="#FFE18C" stroke-width="1.5"/>
+        <circle cx="48" cy="40" r="9" fill="#FFE18C"/>
+        <path d="M8 52 C26 30, 56 20, 96 22 C74 34, 52 44, 24 60 Z" fill="#ECC054" stroke="#0C101A" stroke-width="2" stroke-linejoin="round"/>
+        <path d="M26 62 C48 44, 82 32, 122 34 C96 46, 68 56, 38 70 Z" fill="#FFF2C2" fill-opacity="0.92" stroke="#0C101A" stroke-width="1.5" stroke-linejoin="round"/>
+        <line x1="12" y1="80" x2="404" y2="80" stroke="#ECC054" stroke-opacity="0.45" stroke-width="1.5"/>
+        <!-- Display Title Lettering -->
+        <text x="12" y="116" fill="#FBF6EB" font-family="'Barlow Condensed', 'Oswald', system-ui, sans-serif" font-size="68" font-weight="700" letter-spacing="11">SUNWING</text>
+        <text x="134" y="64" fill="#FFE18C" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="13" font-weight="600" letter-spacing="4.2">SKY ISLAND ADVENTURE</text>
+      </svg>
+
+      <p class="title-subtitle">
+        Fly through 6 glowing gold rings to break the giant T-Rex's shield, then shoot its 3 glowing crystals to win.
+      </p>
+
+      <div class="title-actions">
+        <button id="btn-start-quest" type="button" class="btn-primary" data-start="true">Play</button>
+        <button id="btn-start-free" type="button" class="btn-secondary">Free Flight</button>
+      </div>
+
+      <p id="title-best-line" class="title-best-line tabular-nums" aria-live="polite"></p>
+    </div>
+
+    <div class="title-controls-hint" aria-label="Flight Controls">
+      WASD / Arrows: Fly &nbsp;·&nbsp; Space: Boost &nbsp;·&nbsp; Click / F: Shoot &nbsp;·&nbsp; Q: Dodge Roll
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       PLAYING AVIATION HUD (>= 88% Viewport Unobstructed)
+       ====================================================================== -->
+  <div id="game-hud" class="game-hud" data-phase="1" data-relays="0" data-score="0" data-hp="5">
+    <!-- Top-Left: Health & Boost -->
+    <section class="hud-panel hud-top-left" aria-label="Health and Boost">
+      <div class="vitality-row">
+        <span class="hud-kicker">HEALTH</span>
+        <div id="vitality-sockets" class="vitality-sockets" aria-label="Health"></div>
+      </div>
+      <div class="surge-wrap">
+        <div class="surge-header">
+          <span class="hud-kicker">BOOST</span>
+          <span id="surge-pct" class="surge-pct tabular-nums">100%</span>
+        </div>
+        <div class="surge-track" aria-hidden="true">
+          <div id="surge-ghost" class="surge-ghost"></div>
+          <div id="surge-fill" class="surge-fill"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Top-Center: Clear Current Goal (6 Gold Rings -> 3 Boss Crystals) -->
+    <section class="hud-panel hud-top-center" aria-label="Current Goal">
+      <div class="objective-title-row">
+        <span id="objective-label" class="hud-kicker">GOLD RINGS</span>
+        <span id="objective-value" class="objective-value tabular-nums">0 / 6</span>
+      </div>
+      <div id="relay-sockets" class="relay-sockets"></div>
+      <div id="boss-cores-row" class="boss-cores-row" aria-label="Boss Crystals"></div>
+      <div id="objective-hint" class="objective-hint">Fly through the next gold ring</div>
+    </section>
+
+    <!-- Top-Right: Score, Combo & Compact Square Utility Controls -->
+    <div class="hud-top-right">
+      <section class="hud-panel score-block" aria-label="Flight Score">
+        <div class="score-meta-row">
+          <span id="hud-combo" class="combo-readout tabular-nums"></span>
+          <span class="hud-kicker">SCORE</span>
+        </div>
+        <div id="hud-score" class="score-hero-num tabular-nums">0</div>
+      </section>
+
+      <div class="utility-btn-group">
+        <button id="btn-hud-camera" type="button" class="hud-icon-btn" tabindex="-1" aria-pressed="false" aria-label="Switch to Cinema Camera (C)" title="Camera Mode (C)">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M23 7l-7 5 7 5V7z"/>
+            <rect x="1" y="5" width="15" height="14" rx="2"/>
+          </svg>
+        </button>
+        <button id="btn-hud-mute" type="button" class="hud-icon-btn" tabindex="-1" aria-pressed="false" aria-label="Mute Audio (M)" title="Mute Audio (M)">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+            <path d="M19 5a9.5 9.5 0 0 1 0 14"/>
+          </svg>
+        </button>
+        <button id="btn-hud-pause" type="button" class="hud-icon-btn" tabindex="-1" aria-label="Pause Flight (P)" title="Pause (Esc / P)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="4" width="4" height="16" rx="1"/>
+            <rect x="14" y="4" width="4" height="16" rx="1"/>
+          </svg>
+        </button>
+        <button id="btn-hud-restart" type="button" class="hud-icon-btn" tabindex="-1" aria-label="Restart Flight (R)" title="Restart (R)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+            <polyline points="3 3 3 8 8 8"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Floating On-Screen Target Waypoint (guides player straight to next Gold Ring or Boss Crystal) -->
+    <div id="target-waypoint" class="target-waypoint" aria-hidden="true">
+      <div id="waypoint-arrow" class="waypoint-arrow">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+          <path d="M5 12H19M19 12L12.5 5.5M19 12L12.5 18.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="waypoint-diamond"></div>
+      <div id="waypoint-label" class="waypoint-label tabular-nums">NEXT RING · 80M</div>
+    </div>
+
+    <!-- Exact Center Aviation Aim Reticle (lights up when target is lined up to shoot) -->
+    <div id="center-reticle-wrap" class="center-reticle-wrap" aria-hidden="true">
+      <svg class="center-reticle" viewBox="0 0 48 48" fill="none">
+        <path d="M8 24H17M31 24H40" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M24 10V16" stroke="#FBF6EB" stroke-width="1.4" stroke-linecap="round" stroke-opacity="0.7"/>
+        <path d="M19 28L24 23L29 28" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="24" cy="24" r="1.9" fill="#FBF6EB"/>
+      </svg>
+      <div id="reticle-lock-tag" class="reticle-lock-tag">CLICK / F TO SHOOT</div>
+    </div>
+
+    <!-- Transient Phase Callout -->
+    <div id="cinema-callout" class="cinema-callout" role="status" aria-live="polite">
+      <div id="cinema-callout-title" class="cinema-callout-title"></div>
+      <div id="cinema-callout-sub" class="cinema-callout-sub"></div>
+    </div>
+
+    <!-- Bottom-Left Circular Heading-Up Sky Radar -->
+    <div class="hud-bottom-left">
+      <div class="radar-frame" aria-label="Sky Map">
+        <canvas id="sky-radar" class="radar-canvas" width="104" height="104"></canvas>
+      </div>
+    </div>
+
+    <!-- Bottom-Center Gentle First-Flight Controls Bar (auto-fades once you're flying) -->
+    <div id="quick-controls-hint" class="quick-controls-hint" aria-hidden="true">
+      <span><kbd>WASD</kbd> / <kbd>Arrows</kbd> Fly</span>
+      <span><kbd>Space</kbd> Boost</span>
+      <span><kbd>Click</kbd> / <kbd>F</kbd> Shoot</span>
+      <span><kbd>Q</kbd> Dodge</span>
+    </div>
+
+    <!-- Bottom-Right Speed & Height Readout -->
+    <div class="hud-bottom-right">
+      <div id="maneuver-cue" class="maneuver-cue" aria-live="polite"></div>
+      <section class="hud-panel telemetry-panel tabular-nums" aria-label="Flight Speed and Height">
+        <div class="telemetry-cell">
+          <span class="hud-kicker">SPEED</span>
+          <div>
+            <span id="hud-speed" class="telemetry-val">99</span><span class="telemetry-unit">KT</span>
+          </div>
+        </div>
+        <div class="telemetry-cell">
+          <span class="hud-kicker">HEIGHT</span>
+          <div>
+            <span id="hud-alt" class="telemetry-val">28</span><span class="telemetry-unit">M</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       PAUSE MODAL
+       ====================================================================== -->
+  <div id="pause-modal" class="modal-scrim" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="pause-title" class="modal-title">Paused</h2>
+        <p class="modal-subtitle">
+          Goal: Fly through 6 gold rings to break the giant T-Rex's shield, then shoot its 3 glowing crystals.
+        </p>
+      </div>
+      <div class="controls-grid" aria-label="Controls">
+        <div class="control-item"><kbd>WASD</kbd> / <kbd>Arrows</kbd><span>Fly &amp; Steer</span></div>
+        <div class="control-item"><kbd>Space</kbd><span>Boost Speed</span></div>
+        <div class="control-item"><kbd>Click</kbd> / <kbd>F</kbd><span>Shoot</span></div>
+        <div class="control-item"><kbd>Q</kbd><span>Dodge Roll</span></div>
+        <div class="control-item"><kbd>C</kbd><span>Switch Camera</span></div>
+        <div class="control-item"><kbd>Esc</kbd><span>Pause / Resume</span></div>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-pause-resume" type="button" class="btn-primary">Resume</button>
+        <button id="btn-pause-restart" type="button" class="btn-secondary">Restart</button>
+        <button id="btn-pause-title" type="button" class="btn-secondary">Title Screen</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       VICTORY / DEFEAT OUTCOME MODAL
+       ====================================================================== -->
+  <div id="outcome-modal" class="modal-scrim" role="dialog" aria-modal="true" aria-labelledby="outcome-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="outcome-title" class="modal-title">You Win!</h2>
+        <p id="outcome-subtitle" class="modal-subtitle">
+          You broke the shield and defeated the giant T-Rex!
+        </p>
+      </div>
+      <div class="modal-stats-grid tabular-nums">
+        <div class="modal-stat">
+          <span id="outcome-stat-1-label" class="hud-kicker">SCORE / BEST</span>
+          <span id="outcome-stat-1-val" class="modal-stat-val">0 / 0</span>
+        </div>
+        <div class="modal-stat">
+          <span id="outcome-stat-2-label" class="hud-kicker">TIME</span>
+          <span id="outcome-stat-2-val" class="modal-stat-val">0:00</span>
+        </div>
+        <div class="modal-stat">
+          <span id="outcome-stat-3-label" class="hud-kicker">BEST COMBO</span>
+          <span id="outcome-stat-3-val" class="modal-stat-val">x1</span>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-outcome-replay" type="button" class="btn-primary" data-start="true">Play Again</button>
+        <button id="btn-outcome-title" type="button" class="btn-secondary">Title Screen</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
