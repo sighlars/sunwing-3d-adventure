@@ -1,5 +1,7 @@
+import { existsSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import express from "express";
 import { WebSocketServer, WebSocket } from "ws";
 import { createApiApp, type LeaderboardBroadcastMeta } from "./src/server/apiApp.ts";
@@ -15,6 +17,46 @@ const { app, db } = createApiApp({
     broadcastFn?.(event, meta);
   },
 });
+
+function resolveDistDir(): string {
+  const candidates = [
+    path.resolve(process.cwd(), "dist"),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "dist"),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(path.join(dir, "index.html"))) {
+      return dir;
+    }
+  }
+  return candidates[0];
+}
+
+function mountStaticFrontend(targetApp: express.Express): void {
+  const distDir = resolveDistDir();
+  targetApp.use(
+    express.static(distDir, {
+      maxAge: "1y",
+      immutable: true,
+      setHeaders: (res, filePath) => {
+        if (
+          filePath.endsWith(".html") ||
+          filePath.endsWith("sw.js") ||
+          filePath.endsWith(".webmanifest")
+        ) {
+          res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
+        }
+      },
+    })
+  );
+  targetApp.get("/{*splat}", (req, res, next) => {
+    if (req.path.startsWith("/api/")) {
+      next();
+      return;
+    }
+    res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
+    res.sendFile(path.join(distDir, "index.html"));
+  });
+}
 
 async function startNodeServer(): Promise<void> {
   const server = http.createServer(app);
@@ -83,22 +125,7 @@ async function startNodeServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), "dist");
-    app.use(
-      express.static(distDir, {
-        maxAge: "1y",
-        immutable: true,
-        setHeaders: (res, filePath) => {
-          if (filePath.endsWith(".html")) {
-            res.setHeader("Cache-Control", "no-cache");
-          }
-        },
-      })
-    );
-    app.get("/{*splat}", (_req, res) => {
-      res.setHeader("Cache-Control", "no-cache");
-      res.sendFile(path.join(distDir, "index.html"));
-    });
+    mountStaticFrontend(app);
   }
 
   server.listen(PORT, "0.0.0.0", () => {
@@ -116,8 +143,11 @@ async function startNodeServer(): Promise<void> {
   process.on("SIGTERM", shutdown);
 }
 
-// Never call server.listen() inside Vercel serverless runtime (prevents infinite hangs/timeouts)
-if (!IS_VERCEL) {
+// On Vercel, mount static frontend synchronously (handles Express preset fallback)
+// and never call server.listen() (prevents serverless hangs/timeouts).
+if (IS_VERCEL) {
+  mountStaticFrontend(app);
+} else {
   void startNodeServer();
 }
 

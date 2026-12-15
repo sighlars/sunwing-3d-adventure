@@ -78,13 +78,22 @@ define(['./workbox-5d155c7a'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "/index.html",
-    "revision": "0.fniria97q48"
+    "revision": "0.39d56rg2lmo"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("/index.html"), {
     allowlist: [/^\/$/],
     denylist: [/^\/api\//, /^\/ws\//]
   }));
+  workbox.registerRoute(/\/assets\/.*\.(?:js|css)$/i, new workbox.CacheFirst({
+    "cacheName": "sunwing-app-chunks",
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 20,
+      maxAgeSeconds: 31536000
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [0, 200]
+    })]
+  }), 'GET');
   workbox.registerRoute(/\/assets\/glb\/.*\.glb$/i, new workbox.CacheFirst({
     "cacheName": "sunwing-3d-models",
     plugins: [new workbox.ExpirationPlugin({

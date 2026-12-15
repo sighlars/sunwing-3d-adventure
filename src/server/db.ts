@@ -1,8 +1,21 @@
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync as NodeDatabaseSync } from "node:sqlite";
+
+type DatabaseSyncCtor = new (location: string) => NodeDatabaseSync;
+
+function loadSqliteCtor(): DatabaseSyncCtor | null {
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req("node:sqlite") as { DatabaseSync?: DatabaseSyncCtor };
+    return typeof mod?.DatabaseSync === "function" ? mod.DatabaseSync : null;
+  } catch {
+    return null;
+  }
+}
 
 export type LeaderboardSort = "score" | "speed";
 export type PersistedOutcome = "victory" | "defeat";
@@ -220,7 +233,9 @@ const HOUSE_ACES: Array<{
 ];
 
 export class SunwingDatabase {
-  private readonly db: DatabaseSync;
+  private readonly db: NodeDatabaseSync | null;
+  private readonly memPlayers = new Map<string, PlayerRow>();
+  private nextMemId = 1;
 
   constructor(dbPath?: string, seedHouseAces = true) {
     const defaultPath = process.env.SUNWING_DB_PATH
@@ -231,35 +246,66 @@ export class SunwingDatabase {
 
     const requestedPath = dbPath ?? defaultPath;
     this.db = this.openWritableDatabase(requestedPath);
-    this.initSchema();
-    if (seedHouseAces) {
-      this.seedInitialAcesIfEmpty();
+    if (this.db) {
+      this.initSchema();
+      if (seedHouseAces) {
+        this.seedInitialAcesIfEmpty();
+      }
+    } else if (seedHouseAces) {
+      this.seedMemoryAces();
     }
   }
 
-  private openWritableDatabase(requestedPath: string): DatabaseSync {
+  private openWritableDatabase(requestedPath: string): NodeDatabaseSync | null {
+    const DatabaseSyncCtor = loadSqliteCtor();
+    if (!DatabaseSyncCtor) return null;
     if (requestedPath === ":memory:") {
-      return new DatabaseSync(":memory:");
+      return new DatabaseSyncCtor(":memory:");
     }
     try {
       mkdirSync(path.dirname(requestedPath), { recursive: true });
-      return new DatabaseSync(requestedPath);
+      return new DatabaseSyncCtor(requestedPath);
     } catch {
       const fallbackPath = path.join(tmpdir(), "sunwing-data", "sunwing.db");
       try {
         mkdirSync(path.dirname(fallbackPath), { recursive: true });
-        return new DatabaseSync(fallbackPath);
+        return new DatabaseSyncCtor(fallbackPath);
       } catch {
-        return new DatabaseSync(":memory:");
+        try {
+          return new DatabaseSyncCtor(":memory:");
+        } catch {
+          return null;
+        }
       }
     }
   }
 
+  private seedMemoryAces(): void {
+    const now = Date.now();
+    for (const ace of HOUSE_ACES) {
+      const ts = now - ace.offsetMs;
+      const hash = hashDeviceToken(ace.seedKey);
+      this.memPlayers.set(hash, {
+        id: this.nextMemId++,
+        username: ace.username,
+        best_score: ace.bestScore,
+        best_time_sec: ace.bestTimeSec,
+        best_combo: ace.bestCombo,
+        best_relays: ace.bestRelays,
+        best_outcome: ace.bestOutcome,
+        wins: ace.wins,
+        total_runs: ace.totalRuns,
+        updated_at: ts,
+      });
+    }
+  }
+
   public close(): void {
-    this.db.close();
+    this.db?.close();
   }
 
   private initSchema(): void {
+    if (!this.db) return;
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
@@ -306,6 +352,7 @@ export class SunwingDatabase {
   }
 
   private seedInitialAcesIfEmpty(): void {
+    if (!this.db) return;
     const countRow = this.db.prepare("SELECT COUNT(*) AS cnt FROM players").get() as {
       cnt: number;
     };
@@ -365,6 +412,24 @@ export class SunwingDatabase {
 
   private computeScoreRank(player: PlayerRow): number | null {
     if (player.best_score <= 0) return null;
+    if (!this.db) {
+      let higher = 0;
+      const pTime = player.best_time_sec ?? 999999;
+      for (const other of this.memPlayers.values()) {
+        if (other.best_score <= 0) continue;
+        const oTime = other.best_time_sec ?? 999999;
+        if (
+          other.best_score > player.best_score ||
+          (other.best_score === player.best_score && oTime < pTime) ||
+          (other.best_score === player.best_score &&
+            oTime === pTime &&
+            other.updated_at < player.updated_at)
+        ) {
+          higher++;
+        }
+      }
+      return higher + 1;
+    }
     const row = this.db
       .prepare(
         `
@@ -410,6 +475,9 @@ export class SunwingDatabase {
   }
 
   private findPlayerByDeviceHash(deviceHash: string): PlayerRow | null {
+    if (!this.db) {
+      return this.memPlayers.get(deviceHash) ?? null;
+    }
     const row = this.db
       .prepare(
         `
@@ -421,6 +489,13 @@ export class SunwingDatabase {
       )
       .get(deviceHash) as PlayerRow | undefined;
     return row ?? null;
+  }
+
+  private findMemoryPlayerByUsernameLower(lower: string): PlayerRow | null {
+    for (const row of this.memPlayers.values()) {
+      if (row.username.toLowerCase() === lower) return row;
+    }
+    return null;
   }
 
   public getPlayerByDevice(rawToken: unknown): PlayerProfile | null {
@@ -446,9 +521,9 @@ export class SunwingDatabase {
       `${root}_77`.slice(0, USERNAME_MAX_LEN),
     ];
 
-    const checkStmt = this.db.prepare(
-      "SELECT 1 AS exists_flag FROM players WHERE username_lower = ?"
-    );
+    const checkStmt = this.db
+      ? this.db.prepare("SELECT 1 AS exists_flag FROM players WHERE username_lower = ?")
+      : null;
     const available: string[] = [];
     const seen = new Set<string>();
 
@@ -459,7 +534,7 @@ export class SunwingDatabase {
       seen.add(lower);
       const valid = validateUsername(candidate);
       if (!valid.ok) continue;
-      const hit = checkStmt.get(lower);
+      const hit = checkStmt ? checkStmt.get(lower) : this.findMemoryPlayerByUsernameLower(lower);
       if (!hit) {
         available.push(valid.normalized);
       }
@@ -493,8 +568,10 @@ export class SunwingDatabase {
     const selfRow = token ? this.findPlayerByDeviceHash(hashDeviceToken(token)) : null;
 
     const existing = this.db
-      .prepare("SELECT id FROM players WHERE username_lower = ?")
-      .get(v.normalized.toLowerCase()) as { id: number } | undefined;
+      ? (this.db
+          .prepare("SELECT id FROM players WHERE username_lower = ?")
+          .get(v.normalized.toLowerCase()) as { id: number } | undefined)
+      : (this.findMemoryPlayerByUsernameLower(v.normalized.toLowerCase()) ?? undefined);
 
     if (!existing) {
       return {
@@ -537,6 +614,46 @@ export class SunwingDatabase {
     const deviceHash = hashDeviceToken(token);
     const lower = v.normalized.toLowerCase();
     const now = Date.now();
+
+    if (!this.db) {
+      const selfRow = this.memPlayers.get(deviceHash) ?? null;
+      const ownerRow = this.findMemoryPlayerByUsernameLower(lower);
+      if (ownerRow && (!selfRow || ownerRow.id !== selfRow.id)) {
+        return {
+          ok: false,
+          code: "TAKEN",
+          error: "That username is already taken — pick another.",
+          suggestions: this.suggestAvailableUsernames(v.normalized),
+        };
+      }
+      let changed = false;
+      if (selfRow) {
+        if (selfRow.username !== v.normalized) {
+          selfRow.username = v.normalized;
+          selfRow.updated_at = now;
+          changed = true;
+        }
+      } else {
+        this.memPlayers.set(deviceHash, {
+          id: this.nextMemId++,
+          username: v.normalized,
+          best_score: 0,
+          best_time_sec: null,
+          best_combo: 1,
+          best_relays: 0,
+          best_outcome: "none",
+          wins: 0,
+          total_runs: 0,
+          updated_at: now,
+        });
+        changed = true;
+      }
+      return {
+        ok: true,
+        player: this.toProfile(this.memPlayers.get(deviceHash)!),
+        changed,
+      };
+    }
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -619,6 +736,64 @@ export class SunwingDatabase {
     const maxCombo = clampInt(payload.maxCombo, 1, 99, 1);
     const enemiesDowned = clampInt(payload.enemiesDowned, 0, 500, 0);
     const now = Date.now();
+
+    if (!this.db) {
+      let playerRow = this.memPlayers.get(deviceHash) ?? null;
+      if (!playerRow && typeof payload.username === "string" && payload.username.trim().length > 0) {
+        const v = validateUsername(payload.username);
+        if (v.ok && !this.findMemoryPlayerByUsernameLower(v.normalized.toLowerCase())) {
+          playerRow = {
+            id: this.nextMemId++,
+            username: v.normalized,
+            best_score: 0,
+            best_time_sec: null,
+            best_combo: 1,
+            best_relays: 0,
+            best_outcome: "none",
+            wins: 0,
+            total_runs: 0,
+            updated_at: now,
+          };
+          this.memPlayers.set(deviceHash, playerRow);
+        }
+      }
+      if (!playerRow) {
+        return {
+          ok: false,
+          code: "NO_PLAYER",
+          error: "Set a username first to post to the leaderboard.",
+        };
+      }
+      const isNewBest = score > playerRow.best_score;
+      playerRow.best_score = Math.max(playerRow.best_score, score);
+      playerRow.best_combo = Math.max(playerRow.best_combo, maxCombo);
+      playerRow.best_relays = Math.max(playerRow.best_relays, relaysClaimed);
+      playerRow.wins += outcome === "victory" ? 1 : 0;
+      playerRow.total_runs += 1;
+      playerRow.best_outcome = playerRow.wins > 0 ? "victory" : "defeat";
+      if (outcome === "victory") {
+        playerRow.best_time_sec =
+          playerRow.best_time_sec === null
+            ? elapsedSec
+            : Math.min(playerRow.best_time_sec, elapsedSec);
+      }
+      playerRow.updated_at = now;
+
+      const profile = this.toProfile(playerRow);
+      const ranked = [...this.memPlayers.values()].filter((p) => p.best_score > 0);
+      const above = ranked
+        .filter((p) => p.best_score > playerRow!.best_score)
+        .sort((a, b) => a.best_score - b.best_score || b.updated_at - a.updated_at)[0];
+      return {
+        ok: true,
+        player: profile,
+        rank: profile.rank ?? undefined,
+        totalPilots: ranked.length,
+        isNewBest,
+        pointsToNextRank: above ? Math.max(1, above.best_score - playerRow.best_score) : null,
+        nextPilotName: above ? above.username : null,
+      };
+    }
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -763,16 +938,40 @@ export class SunwingDatabase {
     const token = validateDeviceToken(viewerRawToken);
     const viewerRow = token ? this.findPlayerByDeviceHash(hashDeviceToken(token)) : null;
 
-    const whereClause =
-      sort === "speed" ? "WHERE wins > 0 AND best_time_sec IS NOT NULL" : "WHERE best_score > 0";
-    const orderClause =
-      sort === "speed"
-        ? "ORDER BY best_time_sec ASC, best_score DESC, updated_at ASC"
-        : "ORDER BY best_score DESC, COALESCE(best_time_sec, 999999) ASC, updated_at ASC";
+    let rows: PlayerRow[];
+    let totalCount: number;
 
-    const rows = this.db
-      .prepare(
-        `
+    if (!this.db) {
+      const filtered = [...this.memPlayers.values()].filter((p) =>
+        sort === "speed" ? p.wins > 0 && p.best_time_sec !== null : p.best_score > 0
+      );
+      filtered.sort((a, b) => {
+        if (sort === "speed") {
+          return (
+            (a.best_time_sec ?? 999999) - (b.best_time_sec ?? 999999) ||
+            b.best_score - a.best_score ||
+            a.updated_at - b.updated_at
+          );
+        }
+        return (
+          b.best_score - a.best_score ||
+          (a.best_time_sec ?? 999999) - (b.best_time_sec ?? 999999) ||
+          a.updated_at - b.updated_at
+        );
+      });
+      totalCount = filtered.length;
+      rows = filtered.slice(0, safeLimit);
+    } else {
+      const whereClause =
+        sort === "speed" ? "WHERE wins > 0 AND best_time_sec IS NOT NULL" : "WHERE best_score > 0";
+      const orderClause =
+        sort === "speed"
+          ? "ORDER BY best_time_sec ASC, best_score DESC, updated_at ASC"
+          : "ORDER BY best_score DESC, COALESCE(best_time_sec, 999999) ASC, updated_at ASC";
+
+      rows = this.db
+        .prepare(
+          `
         SELECT id, username, best_score, best_time_sec, best_combo,
                best_relays, best_outcome, wins, total_runs, updated_at
         FROM players
@@ -780,12 +979,14 @@ export class SunwingDatabase {
         ${orderClause}
         LIMIT ?
       `
-      )
-      .all(safeLimit) as unknown as PlayerRow[];
+        )
+        .all(safeLimit) as unknown as PlayerRow[];
 
-    const totalRow = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM players ${whereClause}`)
-      .get() as { cnt: number };
+      const totalRow = this.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM players ${whereClause}`)
+        .get() as { cnt: number };
+      totalCount = totalRow.cnt;
+    }
 
     const entries: LeaderboardEntry[] = rows.map((row, idx) => ({
       rank: idx + 1,
@@ -804,7 +1005,7 @@ export class SunwingDatabase {
     return {
       sort,
       entries,
-      totalPilots: totalRow.cnt,
+      totalPilots: totalCount,
       viewer: viewerRow ? this.toProfile(viewerRow) : null,
       updatedAt: Date.now(),
     };

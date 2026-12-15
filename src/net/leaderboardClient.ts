@@ -377,8 +377,14 @@ export class LeaderboardClient {
     try {
       const ws = new WebSocket(wsUrl);
       this.socket = ws;
+      const connectTimeout = window.setTimeout(() => {
+        if (ws.readyState === WebSocket.CONNECTING) {
+          ws.close();
+        }
+      }, 3000);
 
       ws.addEventListener("open", () => {
+        window.clearTimeout(connectTimeout);
         this.wsEverOpened = true;
         this.reconnectAttempt = 0;
         if (this.pollTimer !== null) {
@@ -400,13 +406,14 @@ export class LeaderboardClient {
       });
 
       ws.addEventListener("close", () => {
+        window.clearTimeout(connectTimeout);
         this.socket = null;
         this.onConnectionChange?.(false);
         if (this.closed) return;
 
         // Serverless hosts (like Vercel) do not support persistent WebSockets;
-        // after 2 initial failures, switch quietly to lightweight REST polling.
-        if (!this.wsEverOpened && this.reconnectAttempt >= 1) {
+        // switch quietly to lightweight REST polling after the first failed connect.
+        if (!this.wsEverOpened) {
           this.startPollingFallback();
           return;
         }
@@ -417,6 +424,7 @@ export class LeaderboardClient {
       });
 
       ws.addEventListener("error", () => {
+        window.clearTimeout(connectTimeout);
         ws.close();
       });
     } catch {

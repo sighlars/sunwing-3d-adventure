@@ -76,8 +76,12 @@ async function requestMobileLandscape(): Promise<void> {
 }
 
 function bootstrap(): void {
-  // Enable Vercel Web Analytics
-  inject();
+  // Enable Vercel Web Analytics safely (never block boot if ad-blocked)
+  try {
+    inject();
+  } catch {
+    // Ignore blocked analytics environments
+  }
 
   const stageEl = document.getElementById("sunwing-stage");
   if (!stageEl) return;
@@ -531,6 +535,8 @@ function bootstrap(): void {
     };
 
     tick();
+  }).catch((err) => {
+    console.error("Failed to initialize 3D flight engine:", err);
   });
 }
 
