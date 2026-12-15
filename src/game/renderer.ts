@@ -229,13 +229,9 @@ export class SunwingRenderer {
       canvas.classList.add("is-ready");
     });
 
-    // Stream the hero Pelican GLB gently after initial paint, then background-stream world GLBs on idle
+    // Stream only the hero Pelican GLB on the Title Screen; world GLBs stream once the player taps Play
     window.setTimeout(() => {
-      void this.pelican.loadHeroGlb().finally(() => {
-        window.setTimeout(() => {
-          void this.world.loadWorldGlbs();
-        }, 1200);
-      });
+      void this.pelican.loadHeroGlb();
     }, 220);
   }
 

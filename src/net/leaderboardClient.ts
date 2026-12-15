@@ -367,6 +367,11 @@ export class LeaderboardClient {
 
   private openSocket(): void {
     if (this.closed) return;
+    if (window.location.hostname.endsWith(".vercel.app")) {
+      this.onConnectionChange?.(true);
+      this.startPollingFallback();
+      return;
+    }
     if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
       return;
     }
