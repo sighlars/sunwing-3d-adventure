@@ -11,6 +11,13 @@ import {
   type ServiceErrorCode,
   type SubmitRunResponse,
 } from "../net/leaderboardClient";
+import {
+  enqueueOfflineProgress,
+  enqueueOfflineRun,
+  flushOfflineQueue,
+  loadOfflineQueue,
+  type StorageLike,
+} from "../net/offlineQueue";
 import type { GameMode, RunSummary } from "../game/types";
 
 function isServiceErrorCode(code: string | undefined): code is ServiceErrorCode {
@@ -66,6 +73,8 @@ export class LeaderboardUiController {
   private lastLiveSyncedRelays = 0;
   private lastLiveSyncAt = 0;
   private liveSyncInFlight = false;
+  private flushingOfflineQueue = false;
+  private syncToastTimer: number | null = null;
 
   // Title controls
   private readonly btnTitleCallsign: HTMLButtonElement;
@@ -148,6 +157,7 @@ export class LeaderboardUiController {
     this.btnCallsignSubmit = byId<HTMLButtonElement>("btn-callsign-submit");
     this.btnCallsignCancel = byId<HTMLButtonElement>("btn-callsign-cancel");
 
+    this.ensureOfflinePlayModalDom();
     this.offlinePlayModal = byId("offline-play-modal");
     this.offlinePlayTitle = byId("offline-play-title");
     this.offlinePlayBody = byId("offline-play-body");
@@ -178,6 +188,69 @@ export class LeaderboardUiController {
     this.btnOutcomeLeaderboard = byId<HTMLButtonElement>("btn-outcome-leaderboard");
 
     this.wireEvents();
+  }
+
+  private ensureOfflinePlayModalDom(): void {
+    if (document.getElementById("offline-play-modal")) return;
+
+    const scrim = document.createElement("div");
+    scrim.id = "offline-play-modal";
+    scrim.className = "modal-scrim offline-modal-scrim";
+    scrim.setAttribute("role", "dialog");
+    scrim.setAttribute("aria-modal", "true");
+    scrim.setAttribute("aria-labelledby", "offline-play-title");
+
+    const card = document.createElement("div");
+    card.className = "modal-card offline-play-card";
+
+    const header = document.createElement("div");
+    header.className = "modal-header";
+
+    const title = document.createElement("h2");
+    title.id = "offline-play-title";
+    title.className = "modal-title is-warning";
+    title.textContent = "You're Offline";
+
+    const body = document.createElement("p");
+    body.id = "offline-play-body";
+    body.className = "modal-subtitle";
+    body.textContent =
+      "Check your internet connection to save scores to the global leaderboard, or continue playing offline — your game won't be saved or appear on the leaderboard.";
+
+    header.append(title, body);
+
+    const status = document.createElement("div");
+    status.id = "offline-play-status";
+    status.className = "callsign-status";
+    status.setAttribute("aria-live", "polite");
+
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+
+    const btnProceed = document.createElement("button");
+    btnProceed.id = "btn-offline-proceed";
+    btnProceed.type = "button";
+    btnProceed.className = "btn-primary";
+    btnProceed.textContent = "Play Offline";
+
+    const btnRetry = document.createElement("button");
+    btnRetry.id = "btn-offline-retry";
+    btnRetry.type = "button";
+    btnRetry.className = "btn-secondary";
+    btnRetry.textContent = "Check Connection";
+
+    const btnCancel = document.createElement("button");
+    btnCancel.id = "btn-offline-cancel";
+    btnCancel.type = "button";
+    btnCancel.className = "btn-secondary";
+    btnCancel.textContent = "Cancel";
+
+    actions.append(btnProceed, btnRetry, btnCancel);
+    card.append(header, status, actions);
+    scrim.appendChild(card);
+
+    const host = document.getElementById("app-viewport") ?? document.body;
+    host.appendChild(scrim);
   }
 
   public getPlayer(): PlayerProfile | null {
@@ -217,6 +290,8 @@ export class LeaderboardUiController {
           this.syncTitleCallsignUi();
         }
       }
+      // Flush any Quest scores earned while offline right away
+      await this.flushPendingOfflineScores(true);
     } else {
       this.boardError = meRes.error;
       this.boardErrorCode = meRes.code;
@@ -356,9 +431,90 @@ export class LeaderboardUiController {
     this.lastLiveSyncAt = 0;
   }
 
+  private getQueueStorage(): StorageLike | null {
+    try {
+      return window.localStorage;
+    } catch {
+      return null;
+    }
+  }
+
+  private getPendingOfflineCount(): number {
+    return loadOfflineQueue(this.getQueueStorage()).length;
+  }
+
+  private showSyncToast(message: string): void {
+    const toast = document.getElementById("pwa-offline-toast");
+    if (!toast || isBrowserOffline()) return;
+    toast.dataset.syncToast = "1";
+    toast.textContent = message;
+    toast.classList.add("is-visible");
+    if (this.syncToastTimer !== null) {
+      window.clearTimeout(this.syncToastTimer);
+    }
+    this.syncToastTimer = window.setTimeout(() => {
+      delete toast.dataset.syncToast;
+      if (!isBrowserOffline()) {
+        toast.classList.remove("is-visible");
+      }
+    }, 4500);
+  }
+
+  public async flushPendingOfflineScores(showToast = true): Promise<number> {
+    if (this.flushingOfflineQueue || isBrowserOffline()) return 0;
+    const storage = this.getQueueStorage();
+    if (loadOfflineQueue(storage).length === 0) return 0;
+
+    this.flushingOfflineQueue = true;
+    try {
+      const result = await flushOfflineQueue(storage, {
+        claimUsername: (u) => this.client.claimUsername(u),
+        submitRun: (s, u) => this.client.submitRun(s, u),
+        syncProgress: (p, u) => this.client.syncProgress(p, u),
+        getFallbackUsername: () =>
+          this.player?.username ||
+          this.client.getCachedUsername() ||
+          this.titleCallsignInput.value.trim() ||
+          null,
+      });
+
+      if (result.latestPlayer) {
+        this.applyPlayer(result.latestPlayer);
+      }
+
+      if (result.syncedCount > 0) {
+        this.boardError = null;
+        this.boardErrorCode = null;
+        if (result.lastRunResult && this.pendingOutcomeSummary) {
+          this.applyRunSubmitResult(result.lastRunResult);
+        } else {
+          void this.refreshActiveBoard();
+        }
+        if (showToast) {
+          const label = result.syncedCount === 1 ? "offline score" : "offline scores";
+          this.showSyncToast(
+            `Back online · Synced ${result.syncedCount} ${label} to the global leaderboard`
+          );
+        }
+      } else if (result.usernameConflict && showToast) {
+        this.showSyncToast(
+          `Offline scores saved · "${result.usernameConflict}" is taken — edit username to sync`
+        );
+      } else if (result.needsUsername && showToast) {
+        this.showSyncToast("Offline scores saved · Set a username to sync to the leaderboard");
+      }
+
+      this.renderSelfFooter();
+      return result.syncedCount;
+    } finally {
+      this.flushingOfflineQueue = false;
+    }
+  }
+
   /**
    * Syncs live in-flight Quest progress to Turso so active players appear on the global
    * leaderboard immediately and never lose their score if they pause, restart, or exit early.
+   * When offline or unreachable, queues the high-watermark progress locally to sync later.
    */
   public syncLiveProgress(
     progress: {
@@ -372,13 +528,41 @@ export class LeaderboardUiController {
     if (progress.mode !== "quest") return;
     const roundedScore = Math.round(progress.score);
     if (roundedScore <= 0) return;
-    if (isBrowserOffline()) return;
 
     const knownUsername =
       this.player?.username ||
       this.client.getCachedUsername() ||
       this.titleCallsignInput.value.trim();
-    if (knownUsername.length < 2) return;
+
+    if (isBrowserOffline()) {
+      enqueueOfflineProgress(
+        this.getQueueStorage(),
+        {
+          score: roundedScore,
+          mode: progress.mode,
+          relaysClaimed: progress.relaysClaimed,
+          maxCombo: progress.maxCombo,
+        },
+        knownUsername || undefined
+      );
+      return;
+    }
+
+    if (knownUsername.length < 2) {
+      if (options?.force) {
+        enqueueOfflineProgress(
+          this.getQueueStorage(),
+          {
+            score: roundedScore,
+            mode: progress.mode,
+            relaysClaimed: progress.relaysClaimed,
+            maxCombo: progress.maxCombo,
+          },
+          undefined
+        );
+      }
+      return;
+    }
 
     const hasImprovement =
       roundedScore > this.lastLiveSyncedScore ||
@@ -412,6 +596,18 @@ export class LeaderboardUiController {
         if (res.ok && res.player) {
           this.applyPlayer(res.player);
         } else if (!res.ok) {
+          if (isServiceErrorCode(res.code)) {
+            enqueueOfflineProgress(
+              this.getQueueStorage(),
+              {
+                score: roundedScore,
+                mode: progress.mode,
+                relaysClaimed: progress.relaysClaimed,
+                maxCombo: progress.maxCombo,
+              },
+              knownUsername
+            );
+          }
           // Allow the next checkpoint to retry if this network call failed
           if (this.lastLiveSyncedScore === roundedScore) {
             this.lastLiveSyncedScore = prevScore;
@@ -426,22 +622,44 @@ export class LeaderboardUiController {
 
   /**
    * Submits completed run to Turso and populates the post-game leaderboard prompt.
+   * When offline or unable to reach the server, queues Quest runs locally for automatic sync.
    */
   public async handleRunFinished(summary: RunSummary): Promise<void> {
     this.pendingOutcomeSummary = summary;
     this.outcomeClaimStatus.textContent = "";
 
     let knownUsername = this.player?.username || this.client.getCachedUsername() || "";
-    if (!knownUsername) {
-      const inlineDraft = this.titleCallsignInput.value.trim();
-      if (inlineDraft.length >= 2) {
-        const claimed = await this.client.claimUsername(inlineDraft);
-        if (claimed.ok && claimed.player) {
-          this.applyPlayer(claimed.player);
-          knownUsername = claimed.player.username;
-        } else if (isServiceErrorCode(claimed.code)) {
-          this.boardErrorCode = claimed.code;
-          this.boardError = claimed.error || "Global leaderboard is currently unavailable.";
+    const inlineDraft = this.titleCallsignInput.value.trim();
+
+    if (summary.mode === "quest" && isBrowserOffline()) {
+      const tagName = knownUsername || (inlineDraft.length >= 2 ? inlineDraft : "");
+      if (tagName) this.client.setCachedUsername(tagName);
+      const queued = enqueueOfflineRun(this.getQueueStorage(), summary, tagName || undefined);
+      this.outcomeQuickClaim.classList.remove("is-visible");
+      this.outcomeRankStrip.classList.add("is-visible");
+      this.outcomeRankText.textContent = tagName
+        ? `Saved offline (${queued.length} queued) — will auto-sync to the leaderboard once you reconnect.`
+        : `Saved offline (${queued.length} queued) — set a username once online to sync to the leaderboard.`;
+      this.renderSelfFooter();
+      return;
+    }
+
+    if (!knownUsername && inlineDraft.length >= 2) {
+      const claimed = await this.client.claimUsername(inlineDraft);
+      if (claimed.ok && claimed.player) {
+        this.applyPlayer(claimed.player);
+        knownUsername = claimed.player.username;
+      } else if (isServiceErrorCode(claimed.code)) {
+        this.boardErrorCode = claimed.code;
+        this.boardError = claimed.error || "Global leaderboard is currently unavailable.";
+        if (summary.mode === "quest") {
+          this.client.setCachedUsername(inlineDraft);
+          const queued = enqueueOfflineRun(this.getQueueStorage(), summary, inlineDraft);
+          this.outcomeQuickClaim.classList.remove("is-visible");
+          this.outcomeRankStrip.classList.add("is-visible");
+          this.outcomeRankText.textContent = `Saved to offline queue (${queued.length} queued) — will auto-sync when the leaderboard reconnects.`;
+          this.renderSelfFooter();
+          return;
         }
       }
     }
@@ -450,11 +668,17 @@ export class LeaderboardUiController {
       this.outcomeRankStrip.classList.add("is-visible");
       if (this.boardError) {
         this.outcomeQuickClaim.classList.remove("is-visible");
-        this.outcomeRankText.textContent = `Score not posted — ${this.boardError}`;
+        if (summary.mode === "quest") {
+          const queued = enqueueOfflineRun(this.getQueueStorage(), summary, undefined);
+          this.outcomeRankText.textContent = `Saved to offline queue (${queued.length} queued) — set a username once reconnected to sync.`;
+          this.renderSelfFooter();
+        } else {
+          this.outcomeRankText.textContent = `Score not posted — ${this.boardError}`;
+        }
       } else {
         this.outcomeRankText.textContent = "Enter a username to post this score to the live leaderboard.";
         this.outcomeQuickClaim.classList.add("is-visible");
-        this.outcomeClaimInput.value = this.titleCallsignInput.value.trim();
+        this.outcomeClaimInput.value = inlineDraft;
       }
       return;
     }
@@ -474,7 +698,19 @@ export class LeaderboardUiController {
       }
     }
 
+    if (!result.ok && isServiceErrorCode(result.code) && summary.mode === "quest") {
+      this.boardErrorCode = result.code;
+      this.boardError = result.error || "Global leaderboard is temporarily unavailable.";
+      const queued = enqueueOfflineRun(this.getQueueStorage(), summary, knownUsername);
+      this.outcomeRankText.textContent = `Saved to offline queue (${queued.length} queued) — will auto-sync to the leaderboard once reconnected.`;
+      this.renderSelfFooter();
+      return;
+    }
+
     this.applyRunSubmitResult(result);
+    if (result.ok) {
+      void this.flushPendingOfflineScores(false);
+    }
   }
 
   public openLeaderboard(pushHistory = true): void {
@@ -562,16 +798,16 @@ export class LeaderboardUiController {
     if (code === "OFFLINE") {
       this.offlinePlayTitle.textContent = "You're Offline";
       this.offlinePlayBody.textContent =
-        "You're currently offline. Check your connection if you want your score saved to the global leaderboard, or continue playing offline — your game won't be saved or appear on the leaderboard.";
+        "You're currently offline. You can play right now — your Quest scores will be saved in an offline queue on this device and automatically synced to the global leaderboard once you reconnect.";
       this.btnOfflineProceed.textContent = "Play Offline";
     } else if (code === "DB_NOT_CONFIGURED") {
       this.offlinePlayTitle.textContent = "Leaderboard Not Connected";
-      this.offlinePlayBody.textContent = `${detail} You can still play right now, though your game won't be saved or appear on the global leaderboard.`;
-      this.btnOfflineProceed.textContent = "Play Unranked";
+      this.offlinePlayBody.textContent = `${detail} You can still play right now — your Quest scores will be saved locally and synced once the leaderboard connects.`;
+      this.btnOfflineProceed.textContent = "Play Offline";
     } else {
       this.offlinePlayTitle.textContent = "Leaderboard Unreachable";
-      this.offlinePlayBody.textContent = `${detail} Check your connection to save your score, or continue playing — your game won't be saved or appear on the global leaderboard.`;
-      this.btnOfflineProceed.textContent = "Play Unranked";
+      this.offlinePlayBody.textContent = `${detail} You can play right now — your Quest scores will be saved in an offline queue and automatically synced once the server reconnects.`;
+      this.btnOfflineProceed.textContent = "Play Offline";
     }
 
     this.offlinePlayModal.classList.add("is-open");
@@ -598,6 +834,7 @@ export class LeaderboardUiController {
           }
         }
       }
+      await this.flushPendingOfflineScores(true);
     }
     await this.refreshActiveBoard();
   }
@@ -641,6 +878,10 @@ export class LeaderboardUiController {
 
     this.btnOfflineProceed.addEventListener("click", () => {
       const mode = this.pendingOfflineMode ?? "quest";
+      const draft = (this.pendingOfflineDraft || this.titleCallsignInput.value).trim();
+      if (draft.length >= 2) {
+        this.client.setCachedUsername(draft);
+      }
       this.closeOfflinePlayModal();
       this.closeLeaderboard(true);
       this.callbacks.onStartFlight(mode);
@@ -685,6 +926,7 @@ export class LeaderboardUiController {
       this.boardErrorCode = null;
       if (meRes.player) {
         this.applyPlayer(meRes.player);
+        await this.flushPendingOfflineScores(true);
         this.btnOfflineRetry.disabled = false;
         this.closeOfflinePlayModal();
         void this.refreshActiveBoard();
@@ -698,6 +940,7 @@ export class LeaderboardUiController {
         this.btnOfflineRetry.disabled = false;
         if (claimRes.ok && claimRes.player) {
           this.applyPlayer(claimRes.player);
+          await this.flushPendingOfflineScores(true);
           this.closeOfflinePlayModal();
           void this.refreshActiveBoard();
           this.closeLeaderboard(true);
@@ -844,7 +1087,7 @@ export class LeaderboardUiController {
       const launchMode = this.pendingStartMode;
       this.applyPlayer(res.player);
       this.closeCallsignModal();
-      void this.refreshActiveBoard();
+      void this.flushPendingOfflineScores(true).then(() => this.refreshActiveBoard());
 
       if (launchMode) {
         this.closeLeaderboard(true);
@@ -900,6 +1143,7 @@ export class LeaderboardUiController {
         const submitRes = await this.client.submitRun(this.pendingOutcomeSummary);
         this.applyRunSubmitResult(submitRes);
       }
+      void this.flushPendingOfflineScores(true);
     });
   }
 
@@ -955,7 +1199,7 @@ export class LeaderboardUiController {
         this.renderServiceErrorWithPlayAction(
           statusEl,
           suggestionsEl,
-          "You're offline — press Play to fly offline (your score won't be saved) or check your connection.",
+          "You're offline — press Play to fly offline (your Quest scores will queue locally and auto-sync when online).",
           "quest"
         );
         return;
@@ -1144,6 +1388,10 @@ export class LeaderboardUiController {
     }
 
     this.renderLeaderboard();
+
+    if (this.getPendingOfflineCount() > 0 && !this.flushingOfflineQueue) {
+      void this.flushPendingOfflineScores(true);
+    }
   }
 
   private updateLeaderboardMeta(): void {
@@ -1166,9 +1414,17 @@ export class LeaderboardUiController {
   }
 
   private renderSelfFooter(): void {
+    const queuedCount = this.getPendingOfflineCount();
+    const queuedSuffix =
+      queuedCount > 0 ? ` · ${queuedCount} Queued to Sync` : "";
+
     if (!this.player) {
-      this.lbSelfName.textContent = "No Username Set";
-      this.lbSelfMeta.textContent = "Pick a unique username to save scores on this device";
+      const cached = this.client.getCachedUsername();
+      this.lbSelfName.textContent = cached ? `${cached} (Offline)` : "No Username Set";
+      this.lbSelfMeta.textContent =
+        queuedCount > 0
+          ? `${queuedCount} offline ${queuedCount === 1 ? "score" : "scores"} queued — will auto-sync when online`
+          : "Pick a unique username to save scores on this device";
       this.btnLbEditCallsign.textContent = "Set Username";
       return;
     }
@@ -1178,7 +1434,7 @@ export class LeaderboardUiController {
     const bestStr = `Best ${this.player.bestScore.toLocaleString()}`;
     const winsStr = `${this.player.wins} ${this.player.wins === 1 ? "Win" : "Wins"}`;
     const runsStr = `${this.player.totalRuns} ${this.player.totalRuns === 1 ? "Game" : "Games"}`;
-    this.lbSelfMeta.textContent = `${rankStr} · ${bestStr} · ${winsStr} · ${runsStr}`;
+    this.lbSelfMeta.textContent = `${rankStr} · ${bestStr} · ${winsStr} · ${runsStr}${queuedSuffix}`;
     this.btnLbEditCallsign.textContent = "Edit Username";
   }
 
@@ -1232,7 +1488,11 @@ export class LeaderboardUiController {
 
       const detail = document.createElement("p");
       detail.className = "lb-error-detail";
-      detail.textContent = this.boardError;
+      const queuedCount = this.getPendingOfflineCount();
+      detail.textContent =
+        queuedCount > 0
+          ? `${this.boardError} (${queuedCount} offline ${queuedCount === 1 ? "score" : "scores"} queued to sync automatically.)`
+          : this.boardError;
 
       const actions = document.createElement("div");
       actions.className = "lb-error-actions";

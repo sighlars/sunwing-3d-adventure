@@ -41,7 +41,7 @@ export interface LeaderboardSnapshot {
 export type ServiceErrorCode = "OFFLINE" | "DB_NOT_CONFIGURED" | "DB_UNAVAILABLE" | "NETWORK_ERROR";
 
 export const OFFLINE_ERROR_MESSAGE =
-  "You're offline. Check your connection to save scores, or play offline (your game won't be saved or appear on the leaderboard).";
+  "You're offline. Check your connection now, or play offline — your Quest scores will be saved in an offline queue and auto-synced when you reconnect.";
 
 export function isBrowserOffline(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false;
@@ -388,7 +388,7 @@ export class LeaderboardClient {
       return {
         ok: false,
         code: "OFFLINE",
-        error: "You're offline — this run was not saved and won't appear on the global leaderboard.",
+        error: "You're offline — score queued locally and will auto-sync to the leaderboard when you reconnect.",
       };
     }
     const resolvedUsername = username?.trim() || this.getCachedUsername() || undefined;
@@ -437,9 +437,9 @@ export class LeaderboardClient {
     },
     username?: string | null,
     options?: { keepalive?: boolean }
-  ): Promise<{ ok: boolean; improved?: boolean; player?: PlayerProfile; rank?: number }> {
+  ): Promise<{ ok: boolean; code?: string; improved?: boolean; player?: PlayerProfile; rank?: number }> {
     if (isBrowserOffline()) {
-      return { ok: false };
+      return { ok: false, code: "OFFLINE" };
     }
     const resolvedUsername = username?.trim() || this.getCachedUsername() || undefined;
     const body = JSON.stringify({
@@ -462,12 +462,16 @@ export class LeaderboardClient {
         : await this.fetchWithTimeout("/api/runs/progress", init, 6000);
       const data = await safeParseJson<{
         ok?: boolean;
+        code?: string;
         improved?: boolean;
         player?: PlayerProfile;
         rank?: number;
       }>(res);
       if (!res.ok || !data?.ok) {
-        return { ok: false };
+        return {
+          ok: false,
+          code: data?.code || (res.status >= 500 ? "DB_UNAVAILABLE" : "NETWORK_ERROR"),
+        };
       }
       return {
         ok: true,
@@ -475,8 +479,9 @@ export class LeaderboardClient {
         player: data.player,
         rank: data.rank,
       };
-    } catch {
-      return { ok: false };
+    } catch (err) {
+      const classified = classifyRequestFailure(err, isBrowserOffline());
+      return { ok: false, code: classified.code };
     }
   }
 

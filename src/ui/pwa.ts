@@ -64,6 +64,15 @@ export class PwaController {
 
   private initServiceWorker(): void {
     try {
+      if (import.meta.env.DEV) {
+        if ("serviceWorker" in navigator) {
+          void navigator.serviceWorker
+            .getRegistrations()
+            .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+            .catch(() => undefined);
+        }
+        return;
+      }
       registerSW({
         immediate: true,
         onRegisterError() {
@@ -167,7 +176,14 @@ export class PwaController {
     const syncOnline = () => {
       if (!this.offlineToast) return;
       const offline = typeof navigator !== "undefined" && navigator.onLine === false;
-      this.offlineToast.classList.toggle("is-visible", offline);
+      if (offline) {
+        delete this.offlineToast.dataset.syncToast;
+        this.offlineToast.textContent =
+          "Offline · Scores are queued locally and will auto-sync when online";
+        this.offlineToast.classList.add("is-visible");
+      } else if (this.offlineToast.dataset.syncToast !== "1") {
+        this.offlineToast.classList.remove("is-visible");
+      }
     };
 
     window.addEventListener("online", syncOnline);
