@@ -178,7 +178,7 @@ export function createApiApp(options: ApiAppOptions = {}): {
       if (token) {
         mirrorDeviceCookie(req, res, token);
       }
-      if (result.changed && result.player && result.player.bestScore > 0) {
+      if (result.changed && result.player) {
         options.onBroadcast?.("rename", {
           pilot: result.player.username,
           score: result.player.bestScore,
@@ -199,6 +199,37 @@ export function createApiApp(options: ApiAppOptions = {}): {
       const { token } = getDeviceToken(req);
       const snapshot = await db.getLeaderboard(sort, limit, token);
       res.json(snapshot);
+    } catch (err) {
+      sendDbError(res, err);
+    }
+  });
+
+  app.post("/api/runs/progress", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const { token, fromHeader } = getDeviceToken(req);
+      if (!fromHeader && !isSameOriginMutation(req)) {
+        res.status(403).json({ ok: false, error: "Cross-origin request rejected." });
+        return;
+      }
+      const result = await db.recordProgress(token, req.body ?? {});
+      if (!result.ok) {
+        const status = result.code === "NO_PLAYER" ? 403 : 400;
+        res.status(status).json(result);
+        return;
+      }
+      if (token) {
+        mirrorDeviceCookie(req, res, token);
+      }
+      if (result.improved && result.player) {
+        options.onBroadcast?.("run", {
+          pilot: result.player.username,
+          score: result.player.bestScore,
+          rank: result.rank,
+          isNewBest: true,
+        });
+      }
+      res.json(result);
     } catch (err) {
       sendDbError(res, err);
     }

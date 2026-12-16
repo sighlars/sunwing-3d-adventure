@@ -95,6 +95,23 @@ export interface SubmitRunResult {
   nextPilotName?: string | null;
 }
 
+export interface SyncProgressPayload {
+  score: number;
+  mode?: PersistedMode;
+  relaysClaimed?: number;
+  maxCombo?: number;
+  username?: string;
+}
+
+export interface SyncProgressResult {
+  ok: boolean;
+  code?: "NO_PLAYER" | "INVALID_DEVICE" | "INVALID_PAYLOAD" | "DB_NOT_CONFIGURED" | "DB_UNAVAILABLE";
+  error?: string;
+  improved?: boolean;
+  player?: PlayerProfile;
+  rank?: number;
+}
+
 interface PlayerRow {
   id: number;
   username: string;
@@ -952,6 +969,95 @@ export class SunwingDatabase {
     });
   }
 
+  /**
+   * Saves in-flight Quest progress checkpoints (highest score, relays, combo) so active
+   * players appear live on the global leaderboard and never lose points on pause/restart/exit.
+   * Never inflates `total_runs`, `wins`, or `best_time_sec`.
+   */
+  public async recordProgress(
+    rawToken: unknown,
+    payload: Partial<SyncProgressPayload>
+  ): Promise<SyncProgressResult> {
+    await this.ensureReady();
+    const driver = this.requireDriver();
+    const token = validateDeviceToken(rawToken);
+    if (!token) {
+      return { ok: false, code: "INVALID_DEVICE", error: "Invalid device identifier." };
+    }
+
+    const score = clampInt(payload.score, 0, 500_000, -1);
+    if (score < 0) {
+      return { ok: false, code: "INVALID_PAYLOAD", error: "Invalid score progress." };
+    }
+    const mode: PersistedMode = payload.mode === "freeflight" ? "freeflight" : "quest";
+    if (mode !== "quest") {
+      return { ok: true, improved: false };
+    }
+
+    const deviceHash = hashDeviceToken(token);
+    const relaysClaimed = clampInt(payload.relaysClaimed, 0, 6, 0);
+    const maxCombo = clampInt(payload.maxCombo, 1, 99, 1);
+    const now = Date.now();
+
+    return driver.transaction(async (tx) => {
+      let playerRow = await this.findPlayerByDeviceHash(deviceHash, tx);
+      if (!playerRow && typeof payload.username === "string" && payload.username.trim().length > 0) {
+        const v = validateUsername(payload.username);
+        if (v.ok) {
+          const lower = v.normalized.toLowerCase();
+          const ownerRow = await tx.queryOne("SELECT id FROM players WHERE username_lower = ?", [
+            lower,
+          ]);
+          if (!ownerRow) {
+            await tx.run(
+              `INSERT INTO players (device_hash, username, username_lower, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?)`,
+              [deviceHash, v.normalized, lower, now, now]
+            );
+            playerRow = await this.findPlayerByDeviceHash(deviceHash, tx);
+          }
+        }
+      }
+
+      if (!playerRow) {
+        return {
+          ok: false,
+          code: "NO_PLAYER" as const,
+          error: "Set a username first to post to the leaderboard.",
+        };
+      }
+
+      const nextBestScore = Math.max(playerRow.best_score, score);
+      const nextBestCombo = Math.max(playerRow.best_combo, maxCombo);
+      const nextBestRelays = Math.max(playerRow.best_relays, relaysClaimed);
+      const improved =
+        nextBestScore > playerRow.best_score ||
+        nextBestCombo > playerRow.best_combo ||
+        nextBestRelays > playerRow.best_relays;
+
+      if (improved) {
+        await tx.run(
+          `UPDATE players
+           SET best_score = ?,
+               best_combo = ?,
+               best_relays = ?,
+               updated_at = ?
+           WHERE id = ?`,
+          [nextBestScore, nextBestCombo, nextBestRelays, now, playerRow.id]
+        );
+      }
+
+      const updatedRow = (await this.findPlayerByDeviceHash(deviceHash, tx))!;
+      const profile = await this.toProfile(updatedRow, tx);
+      return {
+        ok: true,
+        improved,
+        player: profile,
+        rank: profile.rank ?? undefined,
+      };
+    });
+  }
+
   public async getLeaderboard(
     sort: LeaderboardSort = "score",
     limit = 50,
@@ -964,7 +1070,7 @@ export class SunwingDatabase {
     const viewerRow = token ? await this.findPlayerByDeviceHash(hashDeviceToken(token)) : null;
 
     const whereClause =
-      sort === "speed" ? "WHERE wins > 0 AND best_time_sec IS NOT NULL" : "WHERE best_score > 0";
+      sort === "speed" ? "WHERE wins > 0 AND best_time_sec IS NOT NULL" : "";
     const orderClause =
       sort === "speed"
         ? "ORDER BY best_time_sec ASC, best_score DESC, updated_at ASC"

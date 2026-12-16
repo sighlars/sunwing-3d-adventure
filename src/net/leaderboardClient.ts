@@ -428,6 +428,58 @@ export class LeaderboardClient {
     }
   }
 
+  public async syncProgress(
+    progress: {
+      score: number;
+      mode: "quest" | "freeflight";
+      relaysClaimed: number;
+      maxCombo: number;
+    },
+    username?: string | null,
+    options?: { keepalive?: boolean }
+  ): Promise<{ ok: boolean; improved?: boolean; player?: PlayerProfile; rank?: number }> {
+    if (isBrowserOffline()) {
+      return { ok: false };
+    }
+    const resolvedUsername = username?.trim() || this.getCachedUsername() || undefined;
+    const body = JSON.stringify({
+      score: Math.round(progress.score),
+      mode: progress.mode,
+      relaysClaimed: progress.relaysClaimed,
+      maxCombo: progress.maxCombo,
+      username: resolvedUsername,
+    });
+    try {
+      const init: RequestInit = {
+        method: "POST",
+        headers: this.headers(true),
+        credentials: "same-origin",
+        body,
+        keepalive: Boolean(options?.keepalive),
+      };
+      const res = options?.keepalive
+        ? await fetch("/api/runs/progress", init)
+        : await this.fetchWithTimeout("/api/runs/progress", init, 6000);
+      const data = await safeParseJson<{
+        ok?: boolean;
+        improved?: boolean;
+        player?: PlayerProfile;
+        rank?: number;
+      }>(res);
+      if (!res.ok || !data?.ok) {
+        return { ok: false };
+      }
+      return {
+        ok: true,
+        improved: data.improved,
+        player: data.player,
+        rank: data.rank,
+      };
+    } catch {
+      return { ok: false };
+    }
+  }
+
   public async fetchLeaderboardResult(
     sort: LeaderboardSort = "score"
   ): Promise<FetchLeaderboardResult> {
@@ -520,7 +572,7 @@ export class LeaderboardClient {
           this.onRealtimeError?.(failed.code, failed.error);
         }
       }
-    }, 8000);
+    }, 5000);
   }
 
   private openSocket(): void {

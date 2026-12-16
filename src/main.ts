@@ -185,12 +185,30 @@ function bootstrap(): void {
   };
 
   let lastSubmittedRunKey = "";
+  let lastSyncedRelayCount = 0;
+
+  const flushCurrentRunProgress = (keepalive = false) => {
+    if (world.mode !== "quest" || world.outcome !== "none" || world.score <= 0) return;
+    const relaysClaimed = world.relays.filter((r) => r.claimed).length;
+    leaderboardUi.syncLiveProgress(
+      {
+        score: world.score,
+        mode: world.mode,
+        relaysClaimed,
+        maxCombo: world.maxCombo,
+      },
+      { force: true, keepalive }
+    );
+  };
 
   const startGame = (mode: GameMode) => {
+    flushCurrentRunProgress(false);
     audio.unlock();
     void requestMobileLandscape();
     clearHeldInputs();
     lastSubmittedRunKey = "";
+    lastSyncedRelayCount = 0;
+    leaderboardUi.resetLiveSyncState();
     resetRun(world, mode);
     hud.sync(world);
     if (renderer) {
@@ -210,6 +228,7 @@ function bootstrap(): void {
 
   const pauseGame = () => {
     if (world.gameState !== "playing") return;
+    flushCurrentRunProgress(false);
     clearHeldInputs();
     setGameState(world, "paused");
     document.exitPointerLock?.();
@@ -227,6 +246,7 @@ function bootstrap(): void {
   };
 
   const returnToTitle = () => {
+    flushCurrentRunProgress(false);
     clearHeldInputs();
     setGameState(world, "title");
     document.exitPointerLock?.();
@@ -362,7 +382,13 @@ function bootstrap(): void {
   window.addEventListener("keyup", onKeyUp);
   window.addEventListener("blur", clearHeldInputs);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) clearHeldInputs();
+    if (document.hidden) {
+      clearHeldInputs();
+      flushCurrentRunProgress(true);
+    }
+  });
+  window.addEventListener("pagehide", () => {
+    flushCurrentRunProgress(true);
   });
 
   // Canvas pointer click fires during active flight (mouse or open-sky tap)
@@ -563,6 +589,23 @@ function bootstrap(): void {
       if (world.bestScore > lastSavedBest) {
         lastSavedBest = world.bestScore;
         saveBestScore(lastSavedBest);
+      }
+
+      if (world.gameState === "playing" && world.mode === "quest" && world.outcome === "none" && world.score > 0) {
+        const relaysClaimed = world.relays.filter((r) => r.claimed).length;
+        const relayAdvanced = relaysClaimed > lastSyncedRelayCount;
+        if (relayAdvanced) {
+          lastSyncedRelayCount = relaysClaimed;
+        }
+        leaderboardUi.syncLiveProgress(
+          {
+            score: world.score,
+            mode: world.mode,
+            relaysClaimed,
+            maxCombo: world.maxCombo,
+          },
+          { force: relayAdvanced }
+        );
       }
 
       if (world.gameState === "gameover" && world.runSummary) {

@@ -254,3 +254,70 @@ test("recordRun auto-restores a player on a fresh DB when username is available,
     db.close();
   }
 });
+
+test("claimed players appear immediately on Top Scores and live in-flight progress updates without inflating totalRuns", async () => {
+  const db = new SunwingDatabase(":memory:");
+  try {
+    await db.claimUsername(DEVICE_A, "AcePilot");
+    await db.claimUsername(DEVICE_B, "WingMate");
+
+    // Device A finishes a winning run, Device B has only claimed a username so far
+    await db.recordRun(DEVICE_A, {
+      score: 5200,
+      mode: "quest",
+      outcome: "victory",
+      elapsedSec: 68.2,
+      relaysClaimed: 6,
+      coresDestroyed: 3,
+      maxCombo: 5,
+      enemiesDowned: 8,
+    });
+
+    // Both players appear on Top Scores immediately; Fastest Wins still shows only boss winners
+    const initialBoard = await db.getLeaderboard("score", 20, DEVICE_A);
+    assert.equal(initialBoard.totalPilots, 2);
+    assert.equal(initialBoard.entries.length, 2);
+    assert.equal(initialBoard.entries[0].username, "AcePilot");
+    assert.equal(initialBoard.entries[1].username, "WingMate");
+    assert.equal(initialBoard.entries[1].bestScore, 0);
+
+    const speedBoard = await db.getLeaderboard("speed", 20, DEVICE_A);
+    assert.equal(speedBoard.entries.length, 1);
+    assert.equal(speedBoard.entries[0].username, "AcePilot");
+
+    // Device B syncs live mid-flight progress (before gameover!)
+    const p1 = await db.recordProgress(DEVICE_B, {
+      score: 1850,
+      mode: "quest",
+      relaysClaimed: 2,
+      maxCombo: 3,
+    });
+    assert.equal(p1.ok, true);
+    assert.equal(p1.improved, true);
+    assert.equal(p1.player?.bestScore, 1850);
+    assert.equal(p1.player?.bestRelays, 2);
+    assert.equal(p1.player?.totalRuns, 0);
+    assert.equal(p1.player?.wins, 0);
+    assert.equal(p1.rank, 2);
+
+    // Lower live checkpoint never overwrites higher personal best
+    const p2 = await db.recordProgress(DEVICE_B, {
+      score: 900,
+      mode: "quest",
+      relaysClaimed: 1,
+      maxCombo: 2,
+    });
+    assert.equal(p2.ok, true);
+    assert.equal(p2.improved, false);
+    assert.equal(p2.player?.bestScore, 1850);
+
+    // Global leaderboard reflects Device B's live score immediately for Device A!
+    const liveBoard = await db.getLeaderboard("score", 20, DEVICE_A);
+    assert.equal(liveBoard.entries[1].username, "WingMate");
+    assert.equal(liveBoard.entries[1].bestScore, 1850);
+    assert.equal(liveBoard.entries[1].bestRelays, 2);
+  } finally {
+    db.close();
+  }
+});
+

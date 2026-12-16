@@ -62,6 +62,10 @@ export class LeaderboardUiController {
   private isConnected = false;
   private boardError: string | null = null;
   private boardErrorCode: ServiceErrorCode | null = null;
+  private lastLiveSyncedScore = 0;
+  private lastLiveSyncedRelays = 0;
+  private lastLiveSyncAt = 0;
+  private liveSyncInFlight = false;
 
   // Title controls
   private readonly btnTitleCallsign: HTMLButtonElement;
@@ -272,6 +276,14 @@ export class LeaderboardUiController {
    */
   public async ensureCallsignAndLaunch(mode: GameMode): Promise<void> {
     if (mode === "freeflight") {
+      const draft = this.titleCallsignInput.value.trim();
+      if (!this.player && draft.length >= 2 && !isBrowserOffline()) {
+        void this.client.claimUsername(draft).then((res) => {
+          if (res.ok && res.player) {
+            this.applyPlayer(res.player);
+          }
+        });
+      }
       this.closeLeaderboard(true);
       this.callbacks.onStartFlight(mode);
       return;
@@ -336,6 +348,80 @@ export class LeaderboardUiController {
 
     // Prompt gently with the Callsign modal so every quest player gets on the live leaderboard!
     this.openCallsignModal(mode);
+  }
+
+  public resetLiveSyncState(): void {
+    this.lastLiveSyncedScore = 0;
+    this.lastLiveSyncedRelays = 0;
+    this.lastLiveSyncAt = 0;
+  }
+
+  /**
+   * Syncs live in-flight Quest progress to Turso so active players appear on the global
+   * leaderboard immediately and never lose their score if they pause, restart, or exit early.
+   */
+  public syncLiveProgress(
+    progress: {
+      score: number;
+      mode: GameMode;
+      relaysClaimed: number;
+      maxCombo: number;
+    },
+    options?: { force?: boolean; keepalive?: boolean }
+  ): void {
+    if (progress.mode !== "quest") return;
+    const roundedScore = Math.round(progress.score);
+    if (roundedScore <= 0) return;
+    if (isBrowserOffline()) return;
+
+    const knownUsername =
+      this.player?.username ||
+      this.client.getCachedUsername() ||
+      this.titleCallsignInput.value.trim();
+    if (knownUsername.length < 2) return;
+
+    const hasImprovement =
+      roundedScore > this.lastLiveSyncedScore ||
+      progress.relaysClaimed > this.lastLiveSyncedRelays;
+    if (!hasImprovement) return;
+
+    const now = Date.now();
+    if (!options?.force) {
+      if (this.liveSyncInFlight || now - this.lastLiveSyncAt < 3500) return;
+    }
+
+    const prevScore = this.lastLiveSyncedScore;
+    const prevRelays = this.lastLiveSyncedRelays;
+    this.lastLiveSyncedScore = Math.max(this.lastLiveSyncedScore, roundedScore);
+    this.lastLiveSyncedRelays = Math.max(this.lastLiveSyncedRelays, progress.relaysClaimed);
+    this.lastLiveSyncAt = now;
+    this.liveSyncInFlight = true;
+
+    void this.client
+      .syncProgress(
+        {
+          score: roundedScore,
+          mode: progress.mode,
+          relaysClaimed: progress.relaysClaimed,
+          maxCombo: progress.maxCombo,
+        },
+        knownUsername,
+        { keepalive: options?.keepalive }
+      )
+      .then((res) => {
+        if (res.ok && res.player) {
+          this.applyPlayer(res.player);
+        } else if (!res.ok) {
+          // Allow the next checkpoint to retry if this network call failed
+          if (this.lastLiveSyncedScore === roundedScore) {
+            this.lastLiveSyncedScore = prevScore;
+            this.lastLiveSyncedRelays = prevRelays;
+          }
+        }
+      })
+      .finally(() => {
+        this.liveSyncInFlight = false;
+      });
   }
 
   /**
@@ -994,6 +1080,7 @@ export class LeaderboardUiController {
     this.boardErrorCode = null;
 
     this.applyPlayer(res.player);
+    void this.refreshActiveBoard();
     const rankStr = res.rank ? `RANK #${res.rank}` : "RANKED";
     if (res.isNewBest && res.rank === 1) {
       this.outcomeRankText.textContent = `${rankStr} · NEW SKYWARD RECORD!`;
@@ -1233,7 +1320,9 @@ export class LeaderboardUiController {
     const leaderRunMeta =
       leader.wins > 0
         ? `${leader.wins} ${leader.wins === 1 ? "Win" : "Wins"} · Best ${formatTimeSec(leader.bestTimeSec)} · x${leader.bestCombo} Combo`
-        : `${leader.bestRelays}/6 Rings · x${leader.bestCombo} Combo`;
+        : leader.bestScore === 0 && leader.totalRuns === 0
+          ? "Joined · Ready to Fly"
+          : `${leader.bestRelays}/6 Rings · x${leader.bestCombo} Combo`;
     champDetail.textContent =
       this.activeSort === "speed"
         ? `${leader.bestScore.toLocaleString()} pts · ${leader.wins} ${leader.wins === 1 ? "Win" : "Wins"} · x${leader.bestCombo}`
@@ -1306,7 +1395,9 @@ export class LeaderboardUiController {
         ? `${entry.bestScore.toLocaleString()} pts · ${entry.wins}W · x${entry.bestCombo}`
         : entry.wins > 0
           ? `${entry.wins}W · ${formatTimeSec(entry.bestTimeSec)} · x${entry.bestCombo}`
-          : `${entry.bestRelays}/6 Rings · x${entry.bestCombo}`;
+          : entry.bestScore === 0 && entry.totalRuns === 0
+            ? "Joined · Ready to Fly"
+            : `${entry.bestRelays}/6 Rings · x${entry.bestCombo}`;
 
     mainCol.append(nameRow, subSpan);
 
